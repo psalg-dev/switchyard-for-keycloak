@@ -1,6 +1,6 @@
 # 026 Keycloak on a context path
 
-Status: draft; not reviewed.
+Status: accepted.
 
 ## Goal
 
@@ -56,7 +56,9 @@ None: `R-PRX-109` extends the rules it names without changing their text.
 
 - Until this feature ships, a deployment like the one in the goal runs without the freeze and with the extension's endpoints open on the proxy's public port.
   Should a cluster URL with a path refuse the proxy's start in the meantime, in a release of its own, or record it as a known limitation?
+  Answered by the plan's `D-304`.
 - The roadmap's order: this feature before or after 016 and 017 of Milestone 2.
+  Before them, as accepted with this spec.
 
 ## Traceability
 
