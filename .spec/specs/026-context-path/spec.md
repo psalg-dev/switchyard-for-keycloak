@@ -1,6 +1,6 @@
 # 026 Keycloak on a context path
 
-Status: draft, revised after a review; not reviewed.
+Status: accepted.
 
 ## Goal
 

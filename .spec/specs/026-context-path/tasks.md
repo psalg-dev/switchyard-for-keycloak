@@ -1,0 +1,53 @@
+# 026 Keycloak on a context path: tasks
+
+Status: draft; not reviewed.
+
+Tasks implement [plan.md](plan.md) for [spec.md](spec.md), one at a time, in this order: the root and its start check, the rules that guard, the rules that match by pattern, the end-to-end test, the docs and the closing review.
+A task is done when its "Done when" items hold and `./mvnw -B verify` is green from the repository root, with the runtime reported; a task that changes only Markdown passes markdownlint, lychee and `CheckIds.java` instead.
+The coordinator then ticks the box, updates the handover, and commits.
+
+Every task follows the rules of the [001 tasks](../001-walking-skeleton/tasks.md): SPDX headers, only the tests the plan maps to the requirements it covers, and a stop with a report when the spec, the plan or a verified fact turns out to be wrong.
+No task changes the assertion of an existing test; the existing tests run with the root `/` and show that a Keycloak at `/` behaves as before (`R-PRX-110`).
+Each task updates the docs that describe what it changes, in the same commit, and a change that operators notice adds its line to the release notes of 0.4.0.
+T-289 … T-291 are proxy tasks with fast tests and may go to a Sonnet sub-agent, one after another, as they touch the same classes; T-292 starts Keycloak with other options and runs in the main loop.
+
+## Handover
+
+The spec and the plan are accepted; the tasks wait for approval.
+The plan's prerequisite, the fix of the absolute-form request target, runs in a session of its own and must be on `main` before T-291.
+
+## Tasks
+
+- [ ] **T-289 The proxy knows Keycloak's relative path.**
+  `common.KeycloakRoot` with `of`, `forms` and `strip`, its producer and the check at start that refuses different or malformed paths in the cluster URLs (`R-CFG-17`, `D-303`); `KeycloakRootTest` as the plan's tests say; the row of `switchyard.clusters.<cluster>.url` in `docs/reference.md`, and the Upgrading line of the release notes.
+  No rule uses the root yet.
+  May go to a Sonnet sub-agent.
+  Done when: `KeycloakRootTest` covers each case of the plan's mapping for `R-CFG-17` and the forms of `R-PRX-109` and `R-PRX-110`, a proxy with different cluster paths refuses to start with both URLs in its message, and the full verify is green.
+
+- [ ] **T-290 The rules that guard read the path below the root.**
+  `ExtensionPaths`, `WriteGate` and `RequestHold.realmOf` and `adminKeys` take the root and use `root.forms` (`R-PRX-109`, `R-PRX-110`, `R-PRX-112`, `D-301`); `FakeCluster` gets an optional path prefix; `ContextPathTest` with its own profile and the cases for the extension's paths inside and outside the prefix, the frozen write, the unknown write's key and the delivery to the prefixed apply endpoint.
+  May go to a Sonnet sub-agent.
+  Prerequisites: T-289.
+  Done when: each new case is shown failing once against the code before the task, reported and then reverted, no existing assertion changed, and the full verify is green.
+
+- [ ] **T-291 The rules that match by pattern read the path below the root.**
+  `PublicRoutes` computes `root.strip` of the path once per request and gives it to `Routing`, `TOKEN_PATH`, `HOLD_FORM_PATH` and `LOGOUT_PATH` (`D-302`); `ContextPathTest` adds the token request whose `code` loses its marker while recording, the held token request during a drain, the flow continuation that follows its marker, the path that reaches the fake cluster unchanged (`R-PRX-111`) and the absolute-form write refused while recording.
+  May go to a Sonnet sub-agent.
+  Prerequisites: T-290, and the fix of the absolute-form request target on `main`.
+  Done when: each new case is shown failing once against the code before the task, reported and then reverted, and the full verify is green.
+
+- [ ] **T-292 The end-to-end test on a relative path.**
+  `SwitchyardEnvironment.startWithProxy` with a relative path, `KeycloakNode.baseUrl()` and `ProxyNode.publicUrl()` with the path, the wait for `/my-keycloak/health/ready`; `ContextPathIT` in the extended profile's includes and the default build's excludes, with the login by authorization code while recording, the refresh, the refused frozen write, the `404` for the extension's endpoints, the cutover with a drain, and the measured forms sent straight to a node (`R-TST-21`, `D-305`).
+  Runs in the main loop.
+  Prerequisites: T-291.
+  Done when: `ContextPathIT` passes with `./mvnw -B verify -Pextended` on the default upgrade path, its runtime beyond the environment's start is reported, and the default build's runtime is unchanged within noise.
+
+- [ ] **T-293 The operations guide describes Keycloak on a context path.**
+  The section of the plan's documentation under Preconditions, the paths to block under the context path, the rules file without the context path, the health checks and the metrics' scrape path on the management port, the unsupported stripping ingress (`R-DOC-60`); the comment in `examples/metrics/prometheus/prometheus.yaml`, the paragraph in `docs/architecture.md`, the threat model's mitigation of bypassing the proxy, and the Highlights line of the release notes.
+  Prerequisites: T-292.
+  Done when: `dev/ci.sh docs lint` passes.
+
+- [ ] **T-294 Closing review.**
+  The living documents against the feature's commits, as [Keeping the documents current](../../../docs/development/keeping-docs-current.md) says; `R-CFG-17`, `R-PRX-109` … `R-PRX-112`, `R-TST-21` and `R-DOC-60` folded into the capability files of their areas, with `D-301` … `D-305` under the requirements they shaped or, if one spans capabilities, in the decision log; `A-68` marked withdrawn in the [write freeze](../../capabilities/write-freeze.md) capability; the roadmap lists the feature as done.
+  Prerequisites: T-293.
+  Done when: `CheckIds.java` and `dev/ci.sh docs lint` pass, and the spec, plan and tasks are done and awaiting acceptance.
