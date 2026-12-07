@@ -28,6 +28,7 @@ Update it when a spec or decision adds, moves or completes a milestone (`R-DEV-1
 
 In this order, named by their specs rather than letters, so a change of order renames nothing (`D-209`, `D-235`):
 
+- Keycloak on a context path: the proxy's rules read a request's path under Keycloak's relative path, so the freeze and the blocked extension endpoints hold when an ingress shares a host and passes the path on ([026](specs/026-context-path/spec.md)).
 - Login failures: brute-force detection replicated on Keycloak 26.8 and later, merged in the style of a CRDT (`L-38`, [016](specs/016-login-failures/spec.md)).
 - Hold by requests in flight: a request waits while one for the same user or session is in flight to the other cluster (`L-37`, [017](specs/017-in-flight-hold/spec.md)).
 
