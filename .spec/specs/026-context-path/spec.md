@@ -1,12 +1,13 @@
 # 026 Keycloak on a context path
 
-Status: accepted.
+Status: draft, revised after a review; not reviewed.
 
 ## Goal
 
 Switchyard works with Keycloak served on a context path of a shared host, such as `https://apps.example.org/my-keycloak`, where the ingress passes the path on unchanged and Keycloak runs with `--http-relative-path=/my-keycloak` (user input).
 Today the proxy forwards such a path unchanged, and its own calls to Keycloak work when the cluster URLs carry the path, so Switchyard seems to work; but every rule that reads a request's path expects `/realms/…` or `/admin/…` at its start and misses `/my-keycloak/realms/…`.
-So, unnoticed, the proxy forwards the extension's endpoints on its public port (`R-PRX-8`, `R-PRX-39`), lets frozen and unknown writes through while Switchyard records (`R-PRX-58`), and neither holds nor routes by markers while a switch drains (`R-PRX-19`).
+The first thing users notice is that logins by authorization code fail as soon as Switchyard wakes: the proxy marks the `code` of every redirect while it is not asleep, but removes the marker only from a token request whose path it recognizes, so Keycloak receives `code=…~sy-blue`.
+Unnoticed, the proxy also forwards the extension's endpoints on its public port (`R-PRX-8`, `R-PRX-39`), lets frozen and unknown writes through while Switchyard records (`R-PRX-58`), and neither holds nor routes by markers while a switch drains (`R-PRX-19`).
 The ingress that strips the path and sends `X-Forwarded-Prefix` to Keycloak at `/` already works (`R-PRX-62`); this feature documents it beside the new case.
 
 Personas: the administrator new to Switchyard, whose Keycloak shares an ingress with other applications, the security reviewer, who checks that the freeze and the blocked endpoints hold under the path, and the on-call SRE.
@@ -29,7 +30,8 @@ Out of scope:
 
 ## Requirements
 
-- **R-CFG-17** THE proxy SHALL take Keycloak's relative path from the path of `switchyard.clusters.blue.url` and `switchyard.clusters.green.url`, without a trailing slash, with `/` when it is empty; IF the two paths differ, THEN THE proxy SHALL refuse to start with a message naming both.
+- **R-CFG-17** THE proxy SHALL take Keycloak's relative path from the path of `switchyard.clusters.blue.url` and `switchyard.clusters.green.url`, without a trailing slash, with `/` when it is empty; IF the two paths differ, or a path has a query, a fragment, a percent-encoded character, a dot segment, an empty segment or a `;`, THEN THE proxy SHALL refuse to start with a message naming the URLs.
+  A path of several segments, such as `/apps/my-keycloak`, is allowed.
   Why from the URLs and not a new option: the proxy already sends its deliveries, capture reads, preflight reads and resyncs to these URLs, so they carry the path anyway, and a second place to set it could disagree with them.
   Why refuse different paths: the proxy forwards a request's path unchanged, so a cluster on another path would answer `404` to every request after a switch.
 - **R-PRX-109** WHERE the relative path is not `/`, WHEN a public request's path, in a form that Keycloak resolves (`R-PRX-40`), begins with the segments of the relative path, THE proxy SHALL apply every rule that reads the path to the rest of that form, as it applies them to the whole path of a Keycloak at `/`; this covers the blocked extension endpoints (`R-PRX-8`, `R-PRX-39`, `R-PRX-40`), the freeze and the paths of the rules file (`R-PRX-58`), the holds (`R-PRX-19`) and the routing by markers while draining.
@@ -39,11 +41,13 @@ Out of scope:
 - **R-PRX-111** THE proxy SHALL forward a public request's path unchanged, with or without a relative path.
 - **R-PRX-112** THE paths that the proxy prints, such as the unknown writes on the status page and in its log, the custom endpoints of the preflight check and the `next` texts of refusals, SHALL be relative to Keycloak's relative path, as the operator writes them in the rules file.
 - **R-TST-21** The tests SHALL cover each rule of `R-PRX-109` with a relative path, including encoded slashes, dot segments and a sibling path such as `/my-keycloak-old`, and an end-to-end test SHALL run both clusters with a relative path through a login, a token refresh, a frozen write refused while recording, a `404` for the extension's endpoints and a cutover with a drain.
-- **R-DOC-60** THE operations guide SHALL describe Keycloak on a context path: the ingress that passes the path on, with the cluster URLs that carry it and the same path on both clusters, and the ingress that strips it, with `switchyard.proxy-headers=xforwarded`; its section on blocking the extension's endpoints SHALL name the paths under the context path, and its section on the rules file SHALL say that rules leave the context path out.
+- **R-DOC-60** THE operations guide SHALL describe Keycloak on a context path: the ingress that passes the path on, with the cluster URLs that carry it and the same path on both clusters, and the ingress that strips it, with `switchyard.proxy-headers=xforwarded`; its section on blocking the extension's endpoints SHALL name the paths under the context path, its section on the rules file SHALL say that rules leave the context path out; it SHALL name the paths that move under the context path on Keycloak's management port, the health checks and the metrics' scrape path; and it SHALL say that an ingress that strips the path in front of a Keycloak with a relative path is not supported, as the proxy does not add the path back.
 
 ## Restated and withdrawn from earlier specs
 
-None: `R-PRX-109` extends the rules it names without changing their text.
+- `A-68` (withdrawn): Keycloak may run on a relative path; `R-PRX-109` and `R-PRX-110` replace it; the last task marks it withdrawn in the [write freeze](../../capabilities/write-freeze.md) capability.
+
+`R-PRX-109` extends the rules it names without changing their text.
 
 ## Assumptions
 
