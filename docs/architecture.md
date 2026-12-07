@@ -56,6 +56,74 @@ They never talk to each other; everything goes through the proxy:
 Both clusters keep the same state for users and sessions, so a session, a token or a cookie from one works on the other, in both directions.
 Realm configuration is not replicated, which is why it is frozen during the migration window.
 
+### A change and a switch in sequence
+
+The diagram follows one change from `BLUE` to `GREEN` and then a switch to `GREEN`, in five phases.
+The sections below explain each step: [how a change travels](#how-a-change-travels), [ordering](#ordering), [the steps of a switch](#the-steps-of-a-switch) and [the hold](#the-hold).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Browser / app
+    actor Op as Operator
+    participant P as Switchyard proxy
+    participant B as BLUE (Keycloak + extension)
+    participant G as GREEN (Keycloak + extension)
+
+    rect rgba(70, 130, 220, 0.12)
+    Note over User,G: PHASE 1: Steady state, mode BLUE, capture RECORDING
+    User->>P: login
+    P->>B: route by mode,<br/>mark cookie / code with BLUE
+    Note over B: tx commits, extension<br/>notes changed users/sessions
+    Note over B: race guard: lock rows,<br/>read snapshot, encrypt for GREEN
+    B->>P: POST batch
+    Note over P: assign seqId,<br/>queue for GREEN
+    P-->>B: accepted
+    B-->>P: login response
+    P-->>User: login response
+    P->>G: apply batch, seqId order<br/>per user/session
+    Note over B,G: GREEN decrypts, locks rows,<br/>applies in one tx, captures nothing
+    G-->>P: applied
+    end
+
+    rect rgba(230, 160, 40, 0.15)
+    Note over User,G: PHASE 2: Entry step (mode still BLUE)
+    Op->>P: request mode GREEN
+    Note over P: deliver new GREEN batches<br/>before answering
+    Note over P: wait until queued GREEN<br/>batches applied (≤10 s)
+    Note over P: write DRAINING_TO_GREEN<br/>+ deadline to state file
+    P-->>Op: draining
+    end
+
+    rect rgba(160, 90, 210, 0.13)
+    Note over User,G: PHASE 3: Drain, mode DRAINING_TO_GREEN, both clusters serve
+    User->>P: token refresh
+    Note over P: hold while a GREEN batch<br/>names user/session
+    P->>G: route by mode
+    User->>P: login step, BLUE marker
+    P->>B: route to where it started
+    B->>P: POST batch
+    P->>G: deliver before answering
+    G-->>P: applied
+    P-->>B: outcome
+    end
+
+    rect rgba(220, 80, 80, 0.13)
+    Note over User,G: PHASE 4: Closing step (drain deadline passed)
+    Note over P: send nothing more to BLUE,<br/>keep the hold
+    Note over P: wait: BLUE in-flight done,<br/>GREEN queue empty
+    Note over P: write mode GREEN
+    end
+
+    rect rgba(60, 170, 100, 0.13)
+    Note over User,G: PHASE 5: Steady state, mode GREEN
+    User->>P: any request
+    P->>G: route by mode
+    G->>P: POST batch
+    Note over P: queue for BLUE<br/>(rollback path)
+    end
+```
+
 ## How a change travels
 
 While Switchyard sleeps, the extension captures nothing, and none of this happens; see [Sleeping and recording](#sleeping-and-recording).
