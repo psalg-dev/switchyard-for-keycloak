@@ -1,6 +1,6 @@
 # 026 Keycloak on a context path: tasks
 
-Status: draft; not reviewed.
+Status: approved.
 
 Tasks implement [plan.md](plan.md) for [spec.md](spec.md), one at a time, in this order: the root and its start check, the rules that guard, the rules that match by pattern, the end-to-end test, the docs and the closing review.
 A task is done when its "Done when" items hold and `./mvnw -B verify` is green from the repository root, with the runtime reported; a task that changes only Markdown passes markdownlint, lychee and `CheckIds.java` instead.
@@ -13,12 +13,16 @@ T-289 … T-291 are proxy tasks with fast tests and may go to a Sonnet sub-agent
 
 ## Handover
 
-The spec and the plan are accepted; the tasks wait for approval.
-The plan's prerequisite, the fix of the absolute-form request target, runs in a session of its own and must be on `main` before T-291.
+The spec and the plan are accepted, and the tasks are approved.
+The plan's prerequisite, the fix of the absolute-form request target, runs in a session of its own and must be on `main` before T-291; it is committed on its own branch, not yet merged.
+T-289 is done: `KeycloakRoot` comes from the cluster URLs and stops the start on different or malformed paths, as a run of the proxy with `/auth` and `/my-keycloak` showed; ArC refuses a normal-scoped producer of a record, so the producer is `@Singleton`.
+`StatusPageTest` escaped a cluster URL with a query, which `R-CFG-17` now refuses; with the maintainer's agreement, the userinfo carries the characters to escape instead.
+The full verify on Windows took 12:40, 7 minutes of it a timeout of `SandboxIT`, which fails on Windows as it runs `dev/status.sh` directly; every other test passed, the proxy's 589 among them; NIO on this machine needs `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:/tmp`.
+Next: T-290, the rules that guard read the path below the root.
 
 ## Tasks
 
-- [ ] **T-289 The proxy knows Keycloak's relative path.**
+- [x] **T-289 The proxy knows Keycloak's relative path.**
   `common.KeycloakRoot` with `of`, `forms` and `strip`, its producer and the check at start that refuses different or malformed paths in the cluster URLs (`R-CFG-17`, `D-303`); `KeycloakRootTest` as the plan's tests say; the row of `switchyard.clusters.<cluster>.url` in `docs/reference.md`, and the Upgrading line of the release notes.
   No rule uses the root yet.
   May go to a Sonnet sub-agent.

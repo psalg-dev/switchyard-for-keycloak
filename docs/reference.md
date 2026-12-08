@@ -25,7 +25,7 @@ The proxy refuses to start with a property `switchyard.*` or a variable `SWITCHY
 | Property | Environment variable | Value |
 |---|---|---|
 | `switchyard.secret` | `SWITCHYARD_SECRET` | The shared secret, at least 32 bytes in UTF-8; the proxy does not start without it. |
-| `switchyard.clusters.blue.url` | `SWITCHYARD_CLUSTERS_BLUE_URL` | `BLUE`'s URL for the proxy: a load balancer on the internal network that routes only to `BLUE`'s ready nodes, for example `https://keycloak-blue.internal:8443`; see [A load balancer in front of each cluster](operations.md#a-load-balancer-in-front-of-each-cluster). |
+| `switchyard.clusters.blue.url` | `SWITCHYARD_CLUSTERS_BLUE_URL` | `BLUE`'s URL for the proxy: a load balancer on the internal network that routes only to `BLUE`'s ready nodes, for example `https://keycloak-blue.internal:8443`; see [A load balancer in front of each cluster](operations.md#a-load-balancer-in-front-of-each-cluster). Its path is Keycloak's `--http-relative-path`, such as `/my-keycloak`, and must be the same as `GREEN`'s, plain segments without a query or fragment, or the proxy refuses to start. |
 | `switchyard.clusters.green.url` | `SWITCHYARD_CLUSTERS_GREEN_URL` | `GREEN`'s URL for the proxy, as for `BLUE`, for example `https://keycloak-green.internal:8443`. |
 | `switchyard.initial-mode` | `SWITCHYARD_INITIAL_MODE` | The mode after a start; default `BLUE`. |
 | `switchyard.forward-timeout` | `SWITCHYARD_FORWARD_TIMEOUT` | How long the proxy tries to apply a batch on the peer before it answers the extension while a switch drains, in its closing step and in its entry step; outside a switch it answers once the batch is queued. Default `200ms`, shorter than the extension's dispatch timeout. |

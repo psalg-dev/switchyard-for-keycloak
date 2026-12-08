@@ -44,7 +44,8 @@ class StatusPageTest {
     public static class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("switchyard.clusters.blue.url", "http://localhost:18081/?a=1&b='x'");
+            // the userinfo carries the characters to escape, as a cluster URL takes no query (R-CFG-17)
+            return Map.of("switchyard.clusters.blue.url", "http://a=1&b='x'@localhost:18081/");
         }
     }
 
@@ -225,7 +226,7 @@ class StatusPageTest {
     @Test
     void valuesAreEscaped() throws Exception {
         String body = get("/").body();
-        assertTrue(body.contains("http://localhost:18081/?a=1&amp;b=&#39;x&#39;"));
+        assertTrue(body.contains("http://a=1&amp;b=&#39;x&#39;@localhost:18081/"));
         assertFalse(body.contains("a=1&b="));
     }
 

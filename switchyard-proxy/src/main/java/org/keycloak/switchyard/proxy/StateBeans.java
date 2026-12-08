@@ -9,7 +9,9 @@ import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
+import jakarta.inject.Singleton;
 import org.jboss.logging.Logger;
+import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 import org.keycloak.switchyard.proxy.common.Sequencer;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.ingestion.InMemorySequencer;
@@ -30,6 +32,19 @@ class StateBeans {
     @ApplicationScoped
     Clock clock() {
         return Clock.systemUTC();
+    }
+
+    /** Created at startup, so cluster URLs with different or malformed paths stop it (R-CFG-17). */
+    @Produces
+    @Singleton
+    @Startup
+    KeycloakRoot keycloakRoot(SwitchyardConfig config) {
+        try {
+            return KeycloakRoot.of(config.clusters().blueCluster().url(), config.clusters().greenCluster().url());
+        } catch (IllegalStateException e) {
+            LOG.error(e.getMessage());
+            throw e;
+        }
     }
 
     @Produces
