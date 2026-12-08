@@ -91,6 +91,7 @@ A client reaches a Keycloak node directly and skips the proxy's routing, its mar
 
 - Mitigation: the [precondition](operations.md#preconditions) that all traffic goes through the proxy and that the Keycloak instances are reachable only on the internal network; <!-- C-14 --> the apply, capture and preflight endpoints still need the secret <!-- R-APL-2 --> and the resync endpoint an admin token with `manage-users`.
   Where the extension runs without the proxy in the traffic path, for example between upgrades, after the proxy's removal or while it is installed asleep, the operator blocks `/realms/*/switchyard` and `/admin/realms/*/switchyard` in the load balancer or reverse proxy in front of Keycloak, matching decoded and normalized paths. <!-- R-DOC-4 -->
+  With Keycloak on a context path, the operator blocks them below it, and the proxy blocks them in every form below it. <!-- R-DOC-60, R-PRX-109 -->
 - Residual: none beyond the precondition and the operator's rule.
 
 ### TM-4 Spoofed client address

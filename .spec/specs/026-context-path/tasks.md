@@ -33,7 +33,10 @@ It checks Keycloak's answers to the measured forms on both versions, and that it
 Keycloak's `--http-relative-path` is a build option, as `kc.sh build --help` of 26.6.4 lists it, so the images take it at `kc.sh build`, not as `KC_HTTP_RELATIVE_PATH` at the start as the plan says; the plan's line needs the maintainer's amendment.
 The environment starts in about 61 seconds, above the 40 that `D-305` estimated, and the tests beyond it take 12 seconds, 10 of them the drain; the default build excludes the test, and with the root `/` the environment builds the same images with the same options.
 `-Dit.test` overrides the profile's includes and excludes, so the full verifies of T-290 … T-292 ran the extended tests too; the last took 10:49 with every test green.
-Next: T-293, the operations guide describes Keycloak on a context path.
+T-293 is done: the operations guide has a section on Keycloak on a context path under Preconditions, and the sections on blocking the extension's endpoints, the rules file and the metrics name it; the architecture guide, the threat model, the Prometheus example and the release notes follow.
+A Keycloak 26.6.4 at `/` with `--hostname=http://localhost:18183/my-keycloak` issued tokens for `…/my-keycloak/realms/master` and ignored an `X-Forwarded-Prefix`, so the guide has an ingress that strips the path give Keycloak the path in `--hostname`.
+`dev/ci.sh docs lint` needs lychee and actionlint, which this Windows machine lacks; markdownlint-cli2, lychee offline with fragments from its container image and `CheckIds.java` passed instead, actionlint was not run, and no workflow changed.
+Next: T-294, the closing review.
 
 ## Tasks
 
@@ -61,7 +64,7 @@ Next: T-293, the operations guide describes Keycloak on a context path.
   Prerequisites: T-291.
   Done when: `ContextPathIT` passes with `./mvnw -B verify -Pextended` on the default upgrade path, its runtime beyond the environment's start is reported, and the default build's runtime is unchanged within noise.
 
-- [ ] **T-293 The operations guide describes Keycloak on a context path.**
+- [x] **T-293 The operations guide describes Keycloak on a context path.**
   The section of the plan's documentation under Preconditions, the paths to block under the context path, the rules file without the context path, the health checks and the metrics' scrape path on the management port, the unsupported stripping ingress (`R-DOC-60`); the comment in `examples/metrics/prometheus/prometheus.yaml`, the paragraph in `docs/architecture.md`, the threat model's mitigation of bypassing the proxy, and the Highlights line of the release notes.
   Prerequisites: T-292.
   Done when: `dev/ci.sh docs lint` passes.

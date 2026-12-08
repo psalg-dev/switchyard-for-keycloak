@@ -21,6 +21,7 @@ scrape_configs:
   # Each Keycloak node's management port.
   # The `cluster` label lets the dashboard and the rules sum a cluster's nodes; use BLUE and GREEN, as the proxy does.
   # List every node of a cluster as a target, as each node reports only its own metrics.
+  # With Keycloak on a context path, such as --http-relative-path=/my-keycloak, the metrics move below it: metrics_path: /my-keycloak/metrics
   - job_name: keycloak-blue
     metrics_path: /metrics
     static_configs:

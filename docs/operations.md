@@ -96,7 +96,7 @@ The [Compose example](../examples/compose/README.md#walkthrough-an-upgrade-and-a
 1. **Check the preconditions**: one URL per cluster behind a load balancer that routes only to ready nodes, the freeze, TLS, and a queue large enough for the time a clone takes.
    Check: each item of [Preconditions](#preconditions) holds for your deployment.
 2. **Block the extension's endpoints** in every load balancer that reaches Keycloak without the proxy, before any node starts with the extension, see [Block the extension's endpoints](#block-the-extensions-endpoints).
-   Check: `/realms/master/switchyard/capture` answers `404` or `403` from outside.
+   Check: `/realms/master/switchyard/capture` answers `404` or `403` from outside, below the context path if Keycloak has one.
 3. **Install the extension asleep** on every node of the running cluster, here `BLUE`, with its [start options](#start-keycloak-with-the-extension), and restart the nodes one at a time; keep your current `--proxy-headers` setting for now.
    Every node needs the extension before Switchyard wakes, because a node without it does not capture its writes.
    With Keycloak's [metrics](#metrics) on, the nodes count what they would send, so you can size the queue from your traffic before you wake Switchyard.
@@ -142,6 +142,7 @@ Before you install anything, check that your deployment keeps these during the m
   Switchyard captures only these changes; [resync](#failed-dispatches-and-resync) a user whom you changed in another way.
 - Don't start a node with a realm import (`--import-realm` or `kc.sh import`) during the window; an import changes only the cluster that runs it, and a switch runs none.
 - Give each cluster one URL for the proxy, a load balancer that routes only to ready nodes, see [A load balancer in front of each cluster](#a-load-balancer-in-front-of-each-cluster).
+- Serve Keycloak on the same context path on both clusters, if it has one, see [Keycloak on a context path](#keycloak-on-a-context-path).
 - Keep the proxy's management port and the Keycloak instances on the internal network.
 - Use TLS between the components, see [TLS](#tls).
 - Keep `BLUE` and `GREEN` in separate Keycloak clusters: block the cluster traffic between them with network policies, and clean the clone as step 2 of the cutover describes.
@@ -156,6 +157,27 @@ The proxy considers a cluster ready while the extension's capture report at `/re
 It delivers to a cluster and switches to it only while the cluster is ready.
 A wrong secret (`401`) or a cluster without the extension (`404`) shows as not ready, and the proxy names the cause when it refuses a switch.
 The proxy needs no access to Keycloak's management port, `9000` by default; only Keycloak's own probes and your monitoring use it.
+
+### Keycloak on a context path
+
+When Keycloak shares an ingress with other applications and has a context path of its own, such as `https://sso.example.org/my-keycloak`, use an ingress that passes the path on to the proxy.
+Build the image of every node of both clusters with the same `--http-relative-path`, such as `/my-keycloak`: it is a build option, so give it to `kc.sh build`, or to the start command of a node that starts without `--optimized`.
+Start every node with the public URL including the path as `--hostname`, such as `https://sso.example.org/my-keycloak`.
+Add the path to both cluster URLs, such as `switchyard.clusters.blue.url=http://keycloak-blue:8080/my-keycloak`.
+The proxy forwards each request's path unchanged, so it does not start when the two cluster URLs have different paths.
+It routes, freezes, holds and blocks the extension's endpoints by the path below the context path, as for a Keycloak at `/`.
+It applies the same rules to a request outside the context path, where Keycloak serves nothing but a redirect from `/` to the context path.
+
+When your ingress sends `X-Forwarded-*` headers, set `switchyard.proxy-headers=xforwarded` on the proxy and `--proxy-headers=xforwarded` on Keycloak, and list the ingress in [Trusted proxies](#trusted-proxies).
+
+Keycloak moves its management interface under the context path too, as `--http-management-relative-path` defaults to `--http-relative-path`.
+Point the readiness probes and the load balancers' health checks at `/my-keycloak/health/ready` on port `9000`, and let Prometheus scrape `/my-keycloak/metrics`.
+On the public port, [block the extension's endpoints](#block-the-extensions-endpoints) below the context path, and write the paths of your [rules file](#the-rules-file) without it.
+
+An ingress that strips the context path in front of a Keycloak started with `--http-relative-path` is not supported.
+The proxy does not add the path back, so Keycloak serves none of the requests.
+An ingress that strips the path in front of a Keycloak at `/` works: leave the path out of the cluster URLs and out of `--http-relative-path`, and give Keycloak the public URL including the path as `--hostname`, from which it builds its URLs.
+If the ingress sends `X-Forwarded-*` headers, set `switchyard.proxy-headers=xforwarded` and `--proxy-headers=xforwarded`, and list the ingress in [Trusted proxies](#trusted-proxies), as the proxy passes the client's address and the ingress's `X-Forwarded-Prefix` on only from a trusted proxy.
 
 ### Size the queue
 
@@ -413,6 +435,7 @@ The proxy's public port answers `404` for them, but a client that reaches Keyclo
 
 In every load balancer or reverse proxy in front of Keycloak's public port that clients can reach without the Switchyard proxy, block `/realms/*/switchyard` and `/admin/realms/*/switchyard` and everything below them.
 Match the path after percent-decoding and normalization, as Keycloak resolves it, and expose Keycloak only through that load balancer or the proxy.
+With Keycloak on a [context path](#keycloak-on-a-context-path), such as `/my-keycloak`, block `/my-keycloak/realms/*/switchyard` and `/my-keycloak/admin/realms/*/switchyard` instead.
 Add the rule before the first node starts with the extension; it covers the time while you install the extension before you add the proxy, and the time after you take the proxy out of the traffic path.
 Don't block these paths on the cluster's URL that the proxy uses on the internal network: the proxy delivers batches and reads the capture report and the preflight facts there, and you send resync requests there.
 
@@ -616,6 +639,7 @@ rules:
 ```
 
 The proxy tries your rules before its built-in rules, in the order of the file, and the first that matches decides.
+Write the paths without Keycloak's [context path](#keycloak-on-a-context-path): the proxy matches them below it, so `/realms/{realm}/my-extension/**` covers `/my-keycloak/realms/{realm}/my-extension/…`, and the status page and the log name unknown writes without it too.
 Your rules don't replace the built-in rules: a rule of yours overrides them only for the writes it matches, for example to open a frozen write, and every other write falls through to them.
 The release ZIP holds the built-in rules as `builtin-rules.yaml`, in the same format as your file: read it to see how the proxy classifies a write, and as an example for your own rules; the proxy does not read that copy, so changing it has no effect.
 A frozen rule can set its own status, message, or body and media type, for clients that expect an error in their own format; the [reference](reference.md#the-rules-file) describes the format and its checks.
@@ -1482,7 +1506,7 @@ bin/kc.sh build --metrics-enabled=true
 bin/kc.sh start --optimized --http-metrics-histograms-enabled=true
 ```
 
-Keycloak serves its metrics and the extension's on the management port, `:9000/metrics`.
+Keycloak serves its metrics and the extension's on the management port, `:9000/metrics`, or below Keycloak's [context path](#keycloak-on-a-context-path) if it has one, such as `:9000/my-keycloak/metrics`.
 Without `--metrics-enabled=true`, the extension counts nothing and takes no time for its metrics.
 
 The proxy always serves its metrics on its management port, `:9000/q/metrics`, without the shared secret and with the port's TLS settings, next to the status page.

@@ -460,6 +460,12 @@ The proxy marks the `AUTH_SESSION_ID` cookie and the authorization code with the
 While Switchyard sleeps, it adds no markers but still strips them, so the cookies and codes that Keycloak sees and issues stay unchanged once the proxy is gone.
 Every other request follows the mode, and works on either cluster because its state is replicated.
 
+Keycloak may serve on a relative path, its `--http-relative-path`, which both cluster URLs then carry; the proxy forwards each request's path unchanged. <!-- R-CFG-17, R-PRX-111 -->
+Its rules read the path below the relative path. <!-- R-PRX-109 -->
+The rules that split the path into segments, for the extension's paths, the freeze and the hold's admin paths, remove the relative path's segments from each form that begins with them. <!-- D-301 -->
+The rules that match the raw path by pattern, for the routing by markers and the selection of token and logout requests, get the raw path without its raw prefix. <!-- D-302 -->
+A path outside the relative path stays whole, and the rules apply to it as to a Keycloak at `/`, which fails closed, as Keycloak serves nothing there but a redirect from `/`. <!-- R-PRX-110 -->
+
 ### The steps of a switch
 
 An operator requests `GREEN` or `BLUE`, never a draining mode.
@@ -615,3 +621,4 @@ The proxy uses no Keycloak class, but it relies on how Keycloak behaves on the w
 | The admin paths that name a user as `users/{id}` and a session as `sessions/{id}`, and the key of a device code's single-use record | The [hold](#the-hold) reads the user, the session and the record from them. | Tests; the recipe for a new Keycloak minor checks the admin API v2's paths. |
 | The `X-Forwarded-*` headers in the form that Keycloak's Quarkus reads, with the address bare in `X-Forwarded-For` and the port within `X-Forwarded-Host` | The proxy sends them with `switchyard.proxy-headers=xforwarded`. | `XForwardedIT` in the extended tests. |
 | How Keycloak resolves a path, with percent-encoded characters, dot segments, repeated slashes and path parameters | The proxy answers `404` to the extension's paths in every form that Keycloak resolves to them. | Tests. |
+| Keycloak on `--http-relative-path` serves nothing outside the path but a redirect at `/`, matches the path by whole segments and case-sensitively, and answers `400` to a path that is not normalized | The proxy reads a path below the relative path and leaves any other as it is. | `ContextPathIT` in the extended tests sends the measured forms straight to a node of each version. |
