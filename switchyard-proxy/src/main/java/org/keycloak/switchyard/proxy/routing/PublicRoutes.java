@@ -42,6 +42,7 @@ import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.HttpClients;
 import org.keycloak.switchyard.proxy.common.KeycloakPath;
+import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.common.RequestTarget;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
@@ -83,6 +84,9 @@ public class PublicRoutes {
     @Inject
     WriteGate gate;
 
+    @Inject
+    KeycloakRoot root;
+
     private HttpClient client;
     private TrustedProxies trustedProxies = TrustedProxies.NONE;
     private volatile boolean registered;
@@ -114,7 +118,7 @@ public class PublicRoutes {
         });
         router.route().handler(ctx -> {
             try {
-                if (ExtensionPaths.matches(ctx.request().path())) {
+                if (ExtensionPaths.matches(root, ctx.request().path())) {
                     ctx.response().setStatusCode(404).end();
                     return;
                 }
@@ -181,8 +185,8 @@ public class PublicRoutes {
                 return Future.succeededFuture();
             }
             Set<String> keys = new HashSet<>(RequestHold.cookieKeys(cookies));
-            keys.addAll(RequestHold.formKeys(form.body(), RequestHold.realmOf(path)));
-            keys.addAll(RequestHold.adminKeys(path));
+            keys.addAll(RequestHold.formKeys(form.body(), RequestHold.realmOf(root, path)));
+            keys.addAll(RequestHold.adminKeys(root, path));
             keys.addAll(RequestHold.bearerKeys(request.headers().get("Authorization")));
             if (LOGOUT_PATH.matcher(path).matches()) {
                 keys.addAll(RequestHold.parameterKeys(RequestTarget.query(request)));

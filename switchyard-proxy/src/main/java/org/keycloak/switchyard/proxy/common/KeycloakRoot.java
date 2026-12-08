@@ -11,6 +11,9 @@ import java.util.List;
  */
 public record KeycloakRoot(List<String> segments) {
 
+    /** Keycloak served at {@code /}, without a relative path. */
+    public static final KeycloakRoot ROOT = new KeycloakRoot(List.of());
+
     public KeycloakRoot {
         segments = List.copyOf(segments);
     }

@@ -34,6 +34,7 @@ import org.keycloak.switchyard.common.DeliveryOutcome;
 import org.keycloak.switchyard.common.SingleUseKeys;
 import org.keycloak.switchyard.proxy.common.BearerCaller;
 import org.keycloak.switchyard.proxy.common.ConfigTest;
+import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.common.Tracing;
 import org.keycloak.switchyard.proxy.ingestion.InMemorySequencer;
@@ -230,33 +231,40 @@ class RequestHoldTest {
                 "//admin/./realms/r/x/../users/U1;m=1",
                 "/admin/realms/r/users/%55%31",
                 "/admin/realms/r%2Fusers%2FU1"}) {
-            assertEquals(Set.of("u:U1"), RequestHold.adminKeys(path), path);
+            assertEquals(Set.of("u:U1"), RequestHold.adminKeys(KeycloakRoot.ROOT, path), path);
         }
     }
 
     @Test
     void adminApiV2PathsNameTheirUserAndSession() {
-        assertEquals(Set.of("u:U1"), RequestHold.adminKeys("/admin/api/r/users/U1"));
-        assertEquals(Set.of("s:S1"), RequestHold.adminKeys("/admin/api/r/sessions/S1"));
-        assertEquals(Set.of(), RequestHold.adminKeys("/admin/api/r/clients/C1"));
+        assertEquals(Set.of("u:U1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/api/r/users/U1"));
+        assertEquals(Set.of("s:S1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/api/r/sessions/S1"));
+        assertEquals(Set.of(), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/api/r/clients/C1"));
     }
 
     @Test
     void adminPathsNameEachUserOfSeveralPairs() {
-        assertEquals(Set.of("u:A", "u:B"), RequestHold.adminKeys("/admin/realms/r/users/A/x/users/B"));
+        assertEquals(Set.of("u:A", "u:B"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/realms/r/users/A/x/users/B"));
+    }
+
+    @Test
+    void pathsBelowTheRelativePathNameTheirKeysAndRealm() {
+        KeycloakRoot root = new KeycloakRoot(java.util.List.of("my-keycloak"));
+        assertEquals(Set.of("u:U1"), RequestHold.adminKeys(root, "/my-keycloak/admin/realms/r/users/U1"));
+        assertEquals("r", RequestHold.realmOf(root, "/my-keycloak/realms/r/protocol/openid-connect/token"));
     }
 
     @Test
     void sessionsPathNamesTheSession() {
-        assertEquals(Set.of("s:S1"), RequestHold.adminKeys("/admin/realms/r/sessions/S1"));
-        assertEquals(Set.of("s:S1"), RequestHold.adminKeys("/admin/realms/r/sessions%2FS1"));
+        assertEquals(Set.of("s:S1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/realms/r/sessions/S1"));
+        assertEquals(Set.of("s:S1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/realms/r/sessions%2FS1"));
     }
 
     @Test
     void scimPathNamesTheUser() {
-        assertEquals(Set.of("u:U1"), RequestHold.adminKeys("/realms/r/scim/v2/Users/U1"));
-        assertEquals(Set.of("u:U1"), RequestHold.adminKeys("/realms/r/scim/v2/Users%2FU1"));
-        assertEquals(Set.of(), RequestHold.adminKeys("/realms/r/scim/v2/Users"));
+        assertEquals(Set.of("u:U1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/realms/r/scim/v2/Users/U1"));
+        assertEquals(Set.of("u:U1"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/realms/r/scim/v2/Users%2FU1"));
+        assertEquals(Set.of(), RequestHold.adminKeys(KeycloakRoot.ROOT, "/realms/r/scim/v2/Users"));
     }
 
     @Test
@@ -264,13 +272,13 @@ class RequestHoldTest {
         for (String path : new String[] {
                 "/admin/realms/r/clients/x", "/admin/realms/r/users", "/admin/realms/r/users/", "/admin/realms/r",
                 "/realms/r/users/U1", "/realms/r/protocol/openid-connect/token", "/admin/realms/r/users/%zz"}) {
-            assertEquals(Set.of(), RequestHold.adminKeys(path), path);
+            assertEquals(Set.of(), RequestHold.adminKeys(KeycloakRoot.ROOT, path), path);
         }
     }
 
     @Test
     void aSegmentAfterUsersThatIsNoIdMakesAHarmlessKey() {
-        assertEquals(Set.of("u:count"), RequestHold.adminKeys("/admin/realms/r/users/count"));
+        assertEquals(Set.of("u:count"), RequestHold.adminKeys(KeycloakRoot.ROOT, "/admin/realms/r/users/count"));
     }
 
     @Test
@@ -301,7 +309,7 @@ class RequestHoldTest {
     @Test
     void cibaNamesItsRealm() {
         assertEquals(Set.of("r:my realm"),
-                RequestHold.formKeys("grant_type=urn%3Aopenid%3Aparams%3Agrant-type%3Aciba&auth_req_id=x", RequestHold.realmOf("/realms/my%20realm/protocol/openid-connect/token")));
+                RequestHold.formKeys("grant_type=urn%3Aopenid%3Aparams%3Agrant-type%3Aciba&auth_req_id=x", RequestHold.realmOf(KeycloakRoot.ROOT, "/realms/my%20realm/protocol/openid-connect/token")));
     }
 
     @Test

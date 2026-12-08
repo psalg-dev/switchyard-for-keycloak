@@ -14,11 +14,16 @@ T-289 … T-291 are proxy tasks with fast tests and may go to a Sonnet sub-agent
 ## Handover
 
 The spec and the plan are accepted, and the tasks are approved.
-The plan's prerequisite, the fix of the absolute-form request target, runs in a session of its own and must be on `main` before T-291; it is committed on its own branch, not yet merged.
+The plan's prerequisite, the fix of the absolute-form request target, is merged on `main`.
 T-289 is done: `KeycloakRoot` comes from the cluster URLs and stops the start on different or malformed paths, as a run of the proxy with `/auth` and `/my-keycloak` showed; ArC refuses a normal-scoped producer of a record, so the producer is `@Singleton`.
 `StatusPageTest` escaped a cluster URL with a query, which `R-CFG-17` now refuses; with the maintainer's agreement, the userinfo carries the characters to escape instead.
 The full verify on Windows took 12:40, 7 minutes of it a timeout of `SandboxIT`, which fails on Windows as it runs `dev/status.sh` directly; every other test passed, the proxy's 589 among them; NIO on this machine needs `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:/tmp`.
-Next: T-290, the rules that guard read the path below the root.
+T-290 is done: the extension's endpoints, the write freeze and the hold keys read each form below the root; the cases for the extension's paths below the prefix, the frozen write and the unknown write's key failed against the code before the task.
+The delivery to the prefixed apply endpoint and the extension's path outside the prefix passed before the task as well, as the deliverer already appends to the cluster URL (`A-84`) and the unprefixed path already answered `404`; they stay as guards against a regression.
+`FakeCluster` with a prefix answers nothing outside it, as Keycloak does, and `204` to the apply endpoint, so no batch stays queued for the next test.
+The hold reads the forms below the root, but under a prefix only the admin paths and cookies name keys until T-291 matches the token path below the root.
+The full verify on Windows without `SandboxIT` took 9:53, every test green.
+Next: T-291, the rules that match by pattern read the path below the root.
 
 ## Tasks
 
@@ -28,7 +33,7 @@ Next: T-290, the rules that guard read the path below the root.
   May go to a Sonnet sub-agent.
   Done when: `KeycloakRootTest` covers each case of the plan's mapping for `R-CFG-17` and the forms of `R-PRX-109` and `R-PRX-110`, a proxy with different cluster paths refuses to start with both URLs in its message, and the full verify is green.
 
-- [ ] **T-290 The rules that guard read the path below the root.**
+- [x] **T-290 The rules that guard read the path below the root.**
   `ExtensionPaths`, `WriteGate` and `RequestHold.realmOf` and `adminKeys` take the root and use `root.forms` (`R-PRX-109`, `R-PRX-110`, `R-PRX-112`, `D-301`); `FakeCluster` gets an optional path prefix; `ContextPathTest` with its own profile and the cases for the extension's paths inside and outside the prefix, the frozen write, the unknown write's key and the delivery to the prefixed apply endpoint.
   May go to a Sonnet sub-agent.
   Prerequisites: T-289.

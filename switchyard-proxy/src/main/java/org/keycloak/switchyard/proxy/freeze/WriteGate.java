@@ -27,6 +27,7 @@ import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.LogValues;
 import org.keycloak.switchyard.proxy.common.BearerCaller;
 import org.keycloak.switchyard.proxy.common.KeycloakPath;
+import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 import org.keycloak.switchyard.proxy.common.RateLimitedLog;
 import org.keycloak.switchyard.proxy.common.RequestTarget;
 import org.keycloak.switchyard.proxy.common.StatusCode;
@@ -60,6 +61,9 @@ public class WriteGate {
 
     @Inject
     OperatorRules operatorRules;
+
+    @Inject
+    KeycloakRoot root;
 
     private final RateLimitedLog refusals = new RateLimitedLog(LOG);
     private final RateLimitedLog sleepingWrites = new RateLimitedLog(LOG);
@@ -129,7 +133,7 @@ public class WriteGate {
         }
         List<List<String>> forms;
         try {
-            forms = KeycloakPath.forms(RequestTarget.path(request));
+            forms = root.forms(RequestTarget.path(request));
         } catch (KeycloakPath.MalformedPathException e) {
             return Future.succeededFuture();
         }

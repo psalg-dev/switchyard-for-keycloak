@@ -86,7 +86,7 @@ class KeycloakPathTest {
                 "//realms//r//switchyard/apply", "/realms/r/switchyard;a=b/apply", "/realms;x=y/r/switchyard/apply",
                 "/admin;x=y/realms/r;y=z/switchyard/resync", "/admin/./realms/r/switchyard/resync", "/admin//realms/r//switchyard",
                 "/admin/realms/r/%73witchyard/resync", "/realms/r/switchyard%3Ba=b/apply")) {
-            assertTrue(ExtensionPaths.matches(path), path);
+            assertTrue(ExtensionPaths.matches(KeycloakRoot.ROOT, path), path);
         }
     }
 
@@ -95,7 +95,7 @@ class KeycloakPathTest {
         for (String path : List.of("/realms/master/switchyardx", "/realms/r/protocol/openid-connect/token", "/admin/realms/r/users",
                 "/realms/switchyard/account", "/admin/realms/switchyard/users", "/admin/realms/r/users/switchyard",
                 "/realms/r/x/switchyard", "/realms/r/%2573witchyard/apply", "/realms/r/a%2Fb", "/Realms/r/switchyard/apply")) {
-            assertFalse(ExtensionPaths.matches(path), path);
+            assertFalse(ExtensionPaths.matches(KeycloakRoot.ROOT, path), path);
         }
     }
 

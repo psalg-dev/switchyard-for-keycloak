@@ -18,6 +18,7 @@ public final class FakeCluster {
     private final Vertx vertx;
     private final ClusterName name;
     private final int port;
+    private final String prefix;
     private HttpServer server;
     public volatile CaptureState state;
     volatile boolean stored;
@@ -26,6 +27,8 @@ public final class FakeCluster {
     public volatile CompletableFuture<Void> hold = CompletableFuture.completedFuture(null);
     public final List<CaptureState> posts = new CopyOnWriteArrayList<>();
     public final List<ResyncCall> resyncs = new CopyOnWriteArrayList<>();
+    /** Method and target of every request but the capture endpoint's. */
+    public final List<String> requests = new CopyOnWriteArrayList<>();
     public volatile Function<ResyncCall, CompletableFuture<ResyncAnswer>> resyncAnswer = call -> CompletableFuture.completedFuture(new ResyncAnswer(202, ""));
 
     /** A request to the resync endpoint of the extension (R-RSY-8). */
@@ -36,7 +39,13 @@ public final class FakeCluster {
     }
 
     public FakeCluster(Vertx vertx, ClusterName name, int port, CaptureState state, boolean stored) {
+        this(vertx, name, port, state, stored, "");
+    }
+
+    /** Serves the extension's endpoints below {@code prefix}, Keycloak's relative path, such as {@code /my-keycloak}. */
+    public FakeCluster(Vertx vertx, ClusterName name, int port, CaptureState state, boolean stored, String prefix) {
         this.vertx = vertx;
+        this.prefix = prefix;
         this.name = name;
         this.port = port;
         this.state = state;
@@ -46,7 +55,12 @@ public final class FakeCluster {
     public void start() throws Exception {
         server = vertx.createHttpServer().requestHandler(request -> {
             request.body().onSuccess(body -> {
-                var resync = java.util.regex.Pattern.compile("/realms/([^/]+)/switchyard/resync").matcher(request.path());
+                // like Keycloak with a relative path, nothing answers outside the prefix
+                String path = prefix.isEmpty() ? request.path() : request.path().startsWith(prefix + "/") ? request.path().substring(prefix.length()) : "";
+                if (!path.equals("/realms/master/switchyard/capture")) {
+                    requests.add(request.method().name() + " " + request.uri());
+                }
+                var resync = java.util.regex.Pattern.compile("/realms/([^/]+)/switchyard/resync").matcher(path);
                 if (request.method().name().equals("POST") && resync.matches()) {
                     ResyncCall call = new ResyncCall(java.net.URLDecoder.decode(resync.group(1), java.nio.charset.StandardCharsets.UTF_8),
                             request.getHeader("Authorization"), body.toString());
@@ -60,7 +74,11 @@ public final class FakeCluster {
                     });
                     return;
                 }
-                if (!request.path().equals("/realms/master/switchyard/capture")) {
+                if (!prefix.isEmpty() && request.method().name().equals("POST") && path.matches("/realms/[^/]+/switchyard/apply")) {
+                    request.response().setStatusCode(204).end();
+                    return;
+                }
+                if (!path.equals("/realms/master/switchyard/capture")) {
                     request.response().setStatusCode(404).end();
                     return;
                 }

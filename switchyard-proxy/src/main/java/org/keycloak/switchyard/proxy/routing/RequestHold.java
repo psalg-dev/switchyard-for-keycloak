@@ -27,6 +27,7 @@ import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.SingleUseKeys;
 import org.keycloak.switchyard.proxy.common.BearerCaller;
 import org.keycloak.switchyard.proxy.common.KeycloakPath;
+import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.common.Tracing;
 import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore;
@@ -260,9 +261,9 @@ public class RequestHold {
     }
 
     /** The realm name of a {@code /realms/{realm}/...} path as Keycloak decodes it, or {@code null} when the path names none. */
-    static String realmOf(String path) {
+    static String realmOf(KeycloakRoot root, String path) {
         try {
-            List<String> segments = KeycloakPath.forms(path).get(0);
+            List<String> segments = root.forms(path).get(0);
             return segments.size() > 2 && segments.get(0).equals("realms") ? segments.get(1) : null;
         } catch (KeycloakPath.MalformedPathException e) {
             return null;
@@ -274,11 +275,11 @@ public class RequestHold {
      * below {@code admin/realms/{realm}/} or {@code admin/api/{realm}/}, {@code s:<id>} for {@code admin/realms/{realm}/sessions/{id}} (and the same below {@code admin/api}) and {@code u:<id>} for
      * {@code realms/{realm}/scim/v2/Users/{id}}; every form that Keycloak may resolve counts, a malformed path names nothing.
      */
-    static Set<String> adminKeys(String path) {
+    static Set<String> adminKeys(KeycloakRoot root, String path) {
         Set<String> keys = new HashSet<>();
         List<List<String>> forms;
         try {
-            forms = KeycloakPath.forms(path);
+            forms = root.forms(path);
         } catch (KeycloakPath.MalformedPathException e) {
             return keys;
         }
