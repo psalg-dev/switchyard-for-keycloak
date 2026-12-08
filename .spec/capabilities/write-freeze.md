@@ -130,7 +130,7 @@ Those that do are under their requirement.
 
 | Requirements | Verified by |
 |---|---|
-| `R-PRX-53`, `R-PRX-58`, `A-68`, `A-70` | `KeycloakPathTest` (forms), `WriteGateTest` (classification order, any form frozen, reads never classified), `PublicBlockIT` |
+| `R-PRX-53`, `R-PRX-58`, `A-68`, `A-70` | `KeycloakPathTest` (forms), `WriteGateTest` (classification order, any form frozen, reads never classified, absolute-form target), `PublicBlockIT` |
 | `R-PRX-54`, `R-PRX-55` | `BuiltInRulesTest` (each write endpoint of each supported version classified as expected, none unknown), `ScimMembersPatchTest` |
 | `R-PRX-56`, `R-PRX-57`, `R-PRX-59`, `R-PRX-60`, `A-69` | `WriteGateTest` (status, codes, both body styles with the configured or the rule's message and the reference, nothing else in the body, `Cache-Control: no-store`, CORS, no upstream contacted, the connection reused after a refused body on HTTP/1.1 and HTTP/2, forwarded while asleep) |
 | `R-PRX-53` … `R-PRX-59` end to end | `FreezeIT` (refused writes reach neither cluster, the body holds the message and the reference, open writes and the SCIM members `PATCH` pass and replicate, an operator's rule, all forwarded while asleep) |

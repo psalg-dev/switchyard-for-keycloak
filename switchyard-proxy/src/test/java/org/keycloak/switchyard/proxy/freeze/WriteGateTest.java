@@ -46,6 +46,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.switchyard.common.CaptureState;
+import org.keycloak.switchyard.proxy.RawRequest;
 import org.keycloak.switchyard.proxy.common.StatusCode;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
@@ -237,6 +238,19 @@ class WriteGateTest {
         assertNeutral(body, "errorMessage", DEFAULT_MESSAGE, "POST", "/admin/realms", "clients");
         assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
         assertTrue(response.headers().firstValue("Vary").isEmpty());
+    }
+
+    @Test
+    void frozenWriteWithAnAbsoluteFormTargetIsRefused() throws Exception {
+        assertEquals(409, RawRequest.send(publicUrl.getPort(), "POST", "http://x/admin/realms/r/clients?a=1", "application/json", "{}"));
+        assertEquals(List.of(), seen, "a refusal reaches no upstream");
+    }
+
+    @Test
+    void frozenWriteWithoutALeadingSlashReachesNoUpstream() throws Exception {
+        // the router answers 404 before the proxy sees it
+        assertEquals(404, RawRequest.send(publicUrl.getPort(), "POST", "admin/realms/r/clients", "application/json", "{}"));
+        assertEquals(List.of(), seen);
     }
 
     @Test

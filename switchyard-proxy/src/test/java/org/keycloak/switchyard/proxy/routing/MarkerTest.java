@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.switchyard.common.CaptureState;
+import org.keycloak.switchyard.proxy.RawRequest;
 import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
@@ -108,6 +109,11 @@ class MarkerTest {
 
     /** Echoes the cluster; replies with the {@code X-Set-Cookie} header, split at {@code " | "}, as cookies and, for {@code /redirect}, with {@code to} as the Location. */
     private static void handle(String cluster, HttpServerRequest req) {
+        // the proxy's own capture polls would land between a test's requests
+        if (req.path().equals("/realms/master/switchyard/capture")) {
+            req.response().setStatusCode(404).end();
+            return;
+        }
         req.body().onSuccess(body -> {
             seen.add(new Seen(cluster, req.uri(), String.join("|", req.headers().getAll("Cookie")),
                     String.join("|", req.headers().getAll("X-Repeat")),
@@ -267,6 +273,14 @@ class MarkerTest {
                 "grant_type=authorization_code&code=abc", "grant_type=refresh_token&code=abc~sy-blue",
                 "grant_type=authorization_code&code=abc~sy-blue", "grant_type=authorization_code&code=abc~sy-blue"),
                 seen.stream().map(Seen::body).toList());
+    }
+
+    @Test
+    void stripsTheCodeMarkerOfATokenRequestWithAnAbsoluteFormTarget() throws Exception {
+        drain(Mode.DRAINING_TO_GREEN);
+        assertEquals(200, RawRequest.send(publicUrl.getPort(), "POST", "http://x" + TOKEN, FORM,
+                "grant_type=authorization_code&code=abc~sy-blue"));
+        assertEquals(List.of(new Seen("blue", TOKEN, "", "", "38", "grant_type=authorization_code&code=abc")), seen);
     }
 
     @Test

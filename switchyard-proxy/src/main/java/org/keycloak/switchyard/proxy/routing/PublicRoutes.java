@@ -43,6 +43,7 @@ import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.HttpClients;
 import org.keycloak.switchyard.proxy.common.KeycloakPath;
 import org.keycloak.switchyard.proxy.common.Mode;
+import org.keycloak.switchyard.proxy.common.RequestTarget;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.freeze.WriteGate;
 import org.keycloak.switchyard.proxy.state.StateStore;
@@ -97,6 +98,8 @@ public class PublicRoutes {
         proxy.addInterceptor(new ProxyInterceptor() {
             @Override
             public Future<ProxyResponse> handleProxyRequest(ProxyContext context) {
+                // upstream gets the target the proxy classified, never an absolute form (D-306)
+                context.request().setURI(RequestTarget.originForm(context.request()));
                 return gate.check(context).compose(refusal -> refusal != null
                         ? Future.succeededFuture(gate.respond(context, refusal))
                         : prepare(context).compose(v -> context.sendRequest()));
@@ -160,9 +163,9 @@ public class PublicRoutes {
         ClusterName cookieMarker = stripCookieMarkers(request);
         List<String> cookies = request.headers().getAll("Cookie");
         return readForm(request, modes.current().mode().draining()).compose(form -> {
-            String path = pathOf(request.getURI());
+            String path = RequestTarget.path(request);
             boolean samlResponse = Routing.isSamlEndpoint(path)
-                    && (hasParameter(queryOf(request.getURI()), SAML_RESPONSE) || hasParameter(form.body(), SAML_RESPONSE));
+                    && (hasParameter(RequestTarget.query(request), SAML_RESPONSE) || hasParameter(form.body(), SAML_RESPONSE));
             CutoverRun.Admission admission = cutover.admit(
                     (state, closing) -> Routing.route(state.mode(), closing, path, samlResponse, cookieMarker, form.marker()));
             HttpServerRequest incoming = request.proxiedRequest();
@@ -182,7 +185,7 @@ public class PublicRoutes {
             keys.addAll(RequestHold.adminKeys(path));
             keys.addAll(RequestHold.bearerKeys(request.headers().get("Authorization")));
             if (LOGOUT_PATH.matcher(path).matches()) {
-                keys.addAll(RequestHold.parameterKeys(queryOf(request.getURI())));
+                keys.addAll(RequestHold.parameterKeys(RequestTarget.query(request)));
             }
             Promise<Void> gone = closed.get(incoming);
             // the request ended before its form was read, so its hold ends at once
@@ -236,7 +239,7 @@ public class PublicRoutes {
     private Future<Form> readForm(ProxyRequest request, boolean draining) {
         String contentType = request.headers().get("Content-Type");
         String length = request.headers().get("Content-Length");
-        String path = pathOf(request.getURI());
+        String path = RequestTarget.path(request);
         boolean token = TOKEN_PATH.matcher(path).matches();
         if (request.getMethod() != HttpMethod.POST || !(token || draining && (HOLD_FORM_PATH.matcher(path).matches() || Routing.isSamlEndpoint(path)))
                 || contentType == null || !contentType.regionMatches(true, 0, FORM, 0, FORM.length()) || request.getBody() == null) {
@@ -357,16 +360,6 @@ public class PublicRoutes {
             }
         }
         return false;
-    }
-
-    private static String pathOf(String uri) {
-        int end = uri.indexOf('?');
-        return end < 0 ? uri : uri.substring(0, end);
-    }
-
-    private static String queryOf(String uri) {
-        int start = uri.indexOf('?');
-        return start < 0 ? null : uri.substring(start + 1);
     }
 
     private void markResponse(ProxyContext context) {

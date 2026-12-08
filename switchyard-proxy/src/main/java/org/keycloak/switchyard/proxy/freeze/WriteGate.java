@@ -28,6 +28,7 @@ import org.keycloak.switchyard.common.LogValues;
 import org.keycloak.switchyard.proxy.common.BearerCaller;
 import org.keycloak.switchyard.proxy.common.KeycloakPath;
 import org.keycloak.switchyard.proxy.common.RateLimitedLog;
+import org.keycloak.switchyard.proxy.common.RequestTarget;
 import org.keycloak.switchyard.proxy.common.StatusCode;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.state.StateStore;
@@ -126,11 +127,9 @@ public class WriteGate {
         if (!WriteRules.WRITE_METHODS.contains(method)) {
             return Future.succeededFuture();
         }
-        String uri = request.getURI();
-        int query = uri.indexOf('?');
         List<List<String>> forms;
         try {
-            forms = KeycloakPath.forms(query < 0 ? uri : uri.substring(0, query));
+            forms = KeycloakPath.forms(RequestTarget.path(request));
         } catch (KeycloakPath.MalformedPathException e) {
             return Future.succeededFuture();
         }
@@ -224,7 +223,7 @@ public class WriteGate {
             }
             return null;
         }
-        String path = request.getURI().split("\\?", 2)[0];
+        String path = RequestTarget.path(request);
         if (classification.kind() == Classification.Kind.UNKNOWN) {
             String reference = reference("unknown:" + classification.key());
             metrics.writeRefused(stats.unknown(classification.key()));
