@@ -47,7 +47,7 @@ class BuiltInRulesTest {
         List<String> mismatches = new ArrayList<>();
         int lines = 0;
         try (InputStream in = BuiltInRulesTest.class.getResourceAsStream("/write-endpoints/" + version + ".txt")) {
-            for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+            for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\\R")) {
                 if (line.isBlank() || line.startsWith("#")) {
                     continue;
                 }
