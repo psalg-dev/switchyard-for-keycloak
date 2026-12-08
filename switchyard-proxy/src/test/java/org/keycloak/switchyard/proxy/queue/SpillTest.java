@@ -146,7 +146,8 @@ class SpillTest {
 
         assertEquals(stored, delivered);
         assertEquals(0, stats().spilledBatches());
-        assertEquals(List.of(), files(), "the segments are deleted once read back");
+        // the reader deletes a segment when it next looks past its end, on its own thread
+        await("the segments are deleted once read back", () -> files().isEmpty());
         putOk("after", THREE);
         assertEquals(100, stats().memoryBytes(), "the target queues in memory again");
         assertEquals(0, stats().spilledBatches());
