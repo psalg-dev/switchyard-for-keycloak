@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeAll;
@@ -99,7 +100,10 @@ class TracingIT {
         }
     }
 
-    /** Waits until Jaeger has the login's trace with all its hops, as the services export in batches. */
+    /**
+     * Waits until Jaeger has the login's trace with all its hops and the spans between them, as the services export in batches:
+     * a hop can arrive before a span that links it to the hop before, such as {@code GREEN}'s request span between deliver and apply.
+     */
     private Trace awaitTrace(long startMicros) {
         Jaeger jaeger = new Jaeger(environment);
         AtomicReference<Trace> found = new AtomicReference<>();
@@ -108,7 +112,8 @@ class TracingIT {
                 Trace trace = jaeger.trace(candidate.id());
                 JsonNode dispatch = trace.first("switchyard dispatch");
                 if (dispatch != null && tag(dispatch, "switchyard.items").contains("SESSION_SYNC")
-                        && HOPS.stream().allMatch(hop -> trace.first(hop) != null)) {
+                        && HOPS.stream().allMatch(hop -> trace.first(hop) != null) && trace.parent(dispatch) != null
+                        && IntStream.range(1, HOPS.size()).allMatch(i -> trace.isAncestor(trace.first(HOPS.get(i - 1)), trace.first(HOPS.get(i))))) {
                     found.set(trace);
                     return true;
                 }
