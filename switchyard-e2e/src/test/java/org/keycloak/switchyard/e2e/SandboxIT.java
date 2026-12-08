@@ -96,24 +96,29 @@ class SandboxIT {
             assertEquals(Secrets.SANDBOX_USER_PASSWORD, values.getProperty("LDAP_PASSWORD"));
             assertFalse(environment.get().secrets().adminClientSecret().equals(Secrets.SANDBOX_ADMIN_PASSWORD));
 
-            String statusOutput = runScript("status.sh", envFile);
-            assertTrue(statusOutput.matches("(?s).*\"mode\": ?\"BLUE\".*"), statusOutput);
-            String wakeOutput = runScript("wake.sh", envFile);
-            assertTrue(wakeOutput.matches("(?s).*\"capture\": ?\"RECORDING\".*"), wakeOutput);
-            String purgeOutput = runScript("purge.sh", envFile, "GREEN");
-            assertTrue(purgeOutput.matches("(?s).*\"target\": ?\"GREEN\".*"), purgeOutput);
-            String preflightOutput = runScript("preflight.sh", envFile);
-            assertTrue(preflightOutput.matches("(?s).*\"checks\": ?\\[.*"), preflightOutput);
+            // the operator scripts need a POSIX shell; on Windows, which has none of its own, the rest of the test still runs
+            if (SandboxMain.POSIX) {
+                String statusOutput = runScript("status.sh", envFile);
+                assertTrue(statusOutput.matches("(?s).*\"mode\": ?\"BLUE\".*"), statusOutput);
+                String wakeOutput = runScript("wake.sh", envFile);
+                assertTrue(wakeOutput.matches("(?s).*\"capture\": ?\"RECORDING\".*"), wakeOutput);
+                String purgeOutput = runScript("purge.sh", envFile, "GREEN");
+                assertTrue(purgeOutput.matches("(?s).*\"target\": ?\"GREEN\".*"), purgeOutput);
+                String preflightOutput = runScript("preflight.sh", envFile);
+                assertTrue(preflightOutput.matches("(?s).*\"checks\": ?\\[.*"), preflightOutput);
+            }
 
             // the example rules file, which the proxy reads from the mounted directory, also after an editor replaced it (R-SBX-22, R-SBX-23)
             assertEquals(SandboxMain.EXAMPLE_RULES, Files.readString(rulesFile));
             assertEquals(0, environment.get().proxy().status().get("writes").get("rules").get("rules").size());
-            replace(rulesFile, EDITED_RULES);
-            String reloadOutput = runScript("reload-rules.sh", envFile);
-            assertTrue(reloadOutput.contains("\"added\":[\"POST /realms/{realm}/sandbox-test/**\"]"), reloadOutput);
-            replace(rulesFile, "rules:\n  - path: /realms/{realm}/sandbox-test/**\n    category: maybe\n");
-            String refusedOutput = runScript(22, "reload-rules.sh", envFile);
-            assertTrue(refusedOutput.contains("RULES_INVALID") && refusedOutput.contains("rule 1"), refusedOutput);
+            if (SandboxMain.POSIX) {
+                replace(rulesFile, EDITED_RULES);
+                String reloadOutput = runScript("reload-rules.sh", envFile);
+                assertTrue(reloadOutput.contains("\"added\":[\"POST /realms/{realm}/sandbox-test/**\"]"), reloadOutput);
+                replace(rulesFile, "rules:\n  - path: /realms/{realm}/sandbox-test/**\n    category: maybe\n");
+                String refusedOutput = runScript(22, "reload-rules.sh", envFile);
+                assertTrue(refusedOutput.contains("RULES_INVALID") && refusedOutput.contains("rule 1"), refusedOutput);
+            }
             replace(rulesFile, EDITED_RULES);
 
             String issuer = address.publicUrl() + "/realms/" + SwitchyardEnvironment.REALM;
