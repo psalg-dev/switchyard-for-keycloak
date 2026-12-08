@@ -7,6 +7,7 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -34,6 +35,8 @@ public final class SandboxMain {
 
     public static final Path DEFAULT_ENV_FILE = Path.of("dev", ".generated", "sandbox.env");
     static final String RULES_FILE_NAME = "switchyard-rules.yaml";
+    /** Whether the file system has POSIX permissions; Windows has not, and its files keep the permissions of their directory. */
+    static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
 
     /** The rules file that the sandbox writes when it is missing: a commented example with no active rules (R-SBX-22). */
     static final String EXAMPLE_RULES = """
@@ -206,10 +209,16 @@ public final class SandboxMain {
     static Path writeRulesFileIfMissing(Path directory) {
         Path file = directory.resolve(RULES_FILE_NAME);
         try {
-            Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x")));
+            if (POSIX) {
+                Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x")));
+            } else {
+                Files.createDirectories(directory);
+            }
             if (!Files.exists(file)) {
                 Files.writeString(file, EXAMPLE_RULES);
-                Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+                if (POSIX) {
+                    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+                }
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -251,7 +260,11 @@ public final class SandboxMain {
         try {
             Files.createDirectories(file.toAbsolutePath().getParent());
             Files.deleteIfExists(file);
-            Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            if (POSIX) {
+                Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            } else {
+                Files.createFile(file);
+            }
             Files.writeString(file, content);
         } catch (IOException e) {
             throw new UncheckedIOException(e);

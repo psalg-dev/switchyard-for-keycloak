@@ -78,7 +78,9 @@ class SandboxIT {
             containers = environment.get().containerIds();
             network = environment.get().networkId();
 
-            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(envFile)));
+            if (SandboxMain.POSIX) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(envFile)));
+            }
             Properties values = read(envFile);
             assertEquals(address.publicUrl(), values.getProperty("PUBLIC_URL"));
             assertEquals(address.managementUrl(), values.getProperty("MANAGEMENT_URL"));
@@ -182,7 +184,9 @@ class SandboxIT {
     /** Replaces a file as editors that save atomically do, so the mount of the file's directory shows the new file. */
     private static void replace(Path file, String content) throws IOException {
         Path next = Files.writeString(file.resolveSibling(file.getFileName() + ".new"), content);
-        Files.setPosixFilePermissions(next, PosixFilePermissions.fromString("rw-r--r--"));
+        if (SandboxMain.POSIX) {
+            Files.setPosixFilePermissions(next, PosixFilePermissions.fromString("rw-r--r--"));
+        }
         Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 

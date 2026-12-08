@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -95,7 +96,9 @@ class SpillStartTest {
             assertTrue(start.enabled());
             assertEquals(spill.toAbsolutePath(), start.directory());
         });
-        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(spill)));
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(spill)));
+        }
         try (var files = Files.list(spill)) {
             assertEquals(List.of(), files.toList());
         }
