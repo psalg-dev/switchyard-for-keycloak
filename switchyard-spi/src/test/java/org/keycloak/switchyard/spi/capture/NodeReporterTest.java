@@ -2,7 +2,10 @@
 package org.keycloak.switchyard.spi.capture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -43,5 +46,12 @@ class NodeReporterTest {
 
         assertEquals(System.getProperty("switchyard.build-version"), facts.switchyardVersion());
         assertEquals(Version.VERSION, facts.keycloakVersion());
+    }
+
+    @Test
+    void aReportAnsweredLateIsSentOnceMore() {
+        assertFalse(NodeReporter.resend(NodeReporter.LATE, false), "answered in time");
+        assertTrue(NodeReporter.resend(NodeReporter.LATE.plusMillis(1), false), "answered late");
+        assertFalse(NodeReporter.resend(Duration.ofSeconds(4), true), "the report sent once more, so a slow proxy gets no stream of reports");
     }
 }

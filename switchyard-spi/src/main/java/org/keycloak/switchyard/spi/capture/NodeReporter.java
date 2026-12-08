@@ -68,6 +68,8 @@ public final class NodeReporter implements AutoCloseable {
     /** Rows of {@code JGROUPS_PING} older than this belong to nodes that no longer run (R-CAP-14). */
     static final long STALE_SECONDS = 60;
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    /** Half the proxy's clock tolerance: a report answered later may have reached the proxy late enough to read as a clock difference. */
+    static final Duration LATE = Duration.ofSeconds(1);
     // by name, since the revoked token SPI exists only from Keycloak 26.7 (D-41)
     private static final Set<String> WRAPPED = Set.of(UserProvider.class.getName(), UserFederatedStorageProvider.class.getName(),
             EventStoreProvider.class.getName(), SingleUseObjectProvider.class.getName(), "org.keycloak.models.RevokedTokenProvider");
@@ -89,6 +91,8 @@ public final class NodeReporter implements AutoCloseable {
     private final AtomicBoolean listening = new AtomicBoolean();
     private final RateLimit warnings = new RateLimit(Duration.ofMinutes(1), Clock.systemUTC());
     private volatile boolean failing;
+    // only on the reporter's thread
+    private boolean resending;
 
     public NodeReporter(KeycloakSessionFactory factory, Dispatcher dispatcher) {
         this.factory = factory;
@@ -271,6 +275,7 @@ public final class NodeReporter implements AutoCloseable {
                 .header(WireHeaders.SWITCHYARD_VERSION, Switchyard.VERSION)
                 .POST(HttpRequest.BodyPublishers.ofString(json(report)))
                 .build();
+        long started = System.nanoTime();
         try {
             HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
             if (response.statusCode() / 100 != 2) {
@@ -290,6 +295,16 @@ public final class NodeReporter implements AutoCloseable {
             LOG.infof("The node report of %s reaches the proxy again", report.nodeName());
         }
         LOG.debugf("Sent the node report %s", report);
+        resending = resend(Duration.ofNanos(System.nanoTime() - started), resending);
+        if (resending) {
+            trigger();
+        }
+    }
+
+    // R-CAP-19: a stalled proxy reads a report that waited in its socket as a clock difference until the next one, a refresh interval later
+    // ponytail: a stall past TIMEOUT fails the send and still waits for the refresh interval; resend after a timeout too if operators hit it
+    static boolean resend(Duration took, boolean resent) {
+        return !resent && took.compareTo(LATE) > 0;
     }
 
     private void failed(String reason) {

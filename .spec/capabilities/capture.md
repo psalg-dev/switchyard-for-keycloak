@@ -64,6 +64,9 @@ Out of scope:
 
 ### Capture state and node reports (proxy)
 
+- **R-CAP-19** WHEN the proxy answers a node's report later than 1 second after the node stamped its clock, THE extension SHALL send its report once more at once, but not again after that second report.
+  Why: the proxy cannot tell a report that waited in its socket while it stalled, such as in a long garbage collection, from a node whose clock is behind, so it reads the wait as a clock difference and refuses the preflight check, a wake and a cutover with `CLOCK_DIFFERS` until the next report, a capture refresh interval later; 1 second is half the proxy's tolerance, and the second report reaches a proxy that answers again (the `CLOCK_DIFFERS` of `PreflightIT` on CI after `CaptureIT` paused the proxy).
+  Rejected: a test that only refreshes the reports after it pauses the proxy, which leaves operators the wait; a wider tolerance, which hides real clock differences; the proxy stamping a report when it reaches its socket, which a stalled proxy cannot do.
 - **R-CAP-7** WHEN the proxy receives an authenticated `POST /q/switchyard/capture` with a capture state, THE PROXY SHALL write it as the desired capture state to the state file (`R-PRX-31`), send it to the capture endpoints of both clusters, and respond with the capture status of both clusters.
 - **R-CAP-8** WHILE a cluster reports a capture state that differs from the desired one, or cannot be reached, THE PROXY SHALL send the desired capture state to the cluster again with backoff until the cluster stores it, so a cluster that starts later receives it.
 - **R-CAP-9** THE PROXY SHALL read each cluster's capture report when it starts, after each capture change, and at least every capture refresh interval.
@@ -371,6 +374,7 @@ Those that do are under their requirement.
 | `R-CAP-1` … `R-CAP-6` | `CaptureStateTest`, `OperatingIT` steps 1–3, `ApplyIT` |
 | `R-CAP-7` … `R-CAP-11` | `CaptureMonitorTest`, `CutoverTest`, `CaptureAdoptionTest` |
 | `R-CAP-12` … `R-CAP-17` | `NodeReportsTest`, `NodeReporterTest`, `MultiNodeIT` step 2, `StatelessIT` |
+| `R-CAP-19` | `NodeReporterTest` (a report answered late is sent once more); `CaptureIT` pauses the proxy before `PreflightIT` |
 | `R-CAP-18` | `StatusTest`, `StatusPageTest`, `StateFileTest`, `AdviceTest`, `OperatingIT` |
 | `R-SPI-16` | `SwitchyardConfigTest` |
 | `R-SPI-8` … `R-SPI-11` | `CaptureIT`, `CaptureContextTest`, `DispatcherTest`, `GuardIT` |
