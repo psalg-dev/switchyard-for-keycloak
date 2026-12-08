@@ -33,14 +33,14 @@ public final class ProxyNode {
     private final String managementUrl;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
-    ProxyNode(GenericContainer<?> container, String secret) {
+    ProxyNode(GenericContainer<?> container, String secret, String relativePath) {
         this.container = container;
         this.secret = secret;
-        this.publicUrl = "http://" + container.getHost() + ":" + container.getMappedPort(8080);
+        this.publicUrl = "http://" + container.getHost() + ":" + container.getMappedPort(8080) + relativePath;
         this.managementUrl = "http://" + container.getHost() + ":" + container.getMappedPort(9000);
     }
 
-    /** The public listener as mapped to the test JVM; it is also the {@code --hostname} of both clusters. */
+    /** The public listener as mapped to the test JVM, with Keycloak's relative path; it is also the {@code --hostname} of both clusters. */
     public String publicUrl() {
         return publicUrl;
     }

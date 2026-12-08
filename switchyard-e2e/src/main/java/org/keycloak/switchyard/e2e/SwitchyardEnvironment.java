@@ -136,6 +136,8 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     private Future<String> blueImage;
     /** The build options of both clusters' images on the latest version, or {@code null} for BLUE on the baseline version. */
     private String latestFeatures;
+    /** Keycloak's relative path on both clusters, such as {@code /my-keycloak}, or empty for {@code /} (R-TST-21). */
+    private String relativePath = "";
     /** Options of the proxy beyond those of the shared environment. */
     private Map<String, String> proxyEnv = Map.of();
     /** The relay between the proxy and {@code GREEN}, or {@code null} when the proxy reaches {@code GREEN} directly. */
@@ -162,6 +164,19 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     public static SwitchyardEnvironment startWithProxy() {
         E2eSettings settings = E2eSettings.load();
         return start(new SwitchyardEnvironment(settings, Secrets.generate(), null));
+    }
+
+    /**
+     * Starts the same environment with Keycloak on a relative path, such as {@code /my-keycloak}, behind a shared ingress that passes the path on:
+     * both images are built with {@code --http-relative-path}, a build option, both clusters read {@code X-Forwarded-*} and have the proxy's public URL
+     * with the path as {@code --hostname}, and the proxy's cluster URLs carry the path (D-305).
+     */
+    public static SwitchyardEnvironment startWithProxy(String relativePath) {
+        SwitchyardEnvironment environment = new SwitchyardEnvironment(E2eSettings.load(), Secrets.generate(), null);
+        environment.relativePath = relativePath;
+        environment.proxyEnv = Map.of("SWITCHYARD_CLUSTERS_BLUE_URL", "http://kc-blue:8080" + relativePath, "SWITCHYARD_CLUSTERS_GREEN_URL",
+                "http://kc-green:8080" + relativePath, "SWITCHYARD_PROXY_HEADERS", "xforwarded");
+        return start(environment);
     }
 
     /**
@@ -643,7 +658,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
         start(container);
         logDebugPort(container, "proxy");
         progress.accept("Proxy ready" + debugPortNote("proxy"));
-        return new ProxyNode(container, secrets.switchyardSecret());
+        return new ProxyNode(container, secrets.switchyardSecret(), relativePath);
     }
 
     private static String baseImage(Path dockerfile) {
@@ -906,7 +921,8 @@ public final class SwitchyardEnvironment implements AutoCloseable {
 
     /** A rebuild gets a tag of its own, so the new container does not start from the image of an earlier build. */
     private Future<String> keycloakImage(String cluster, String version, String extraFeatures, int rebuild) {
-        String features = sandbox == null ? testFeatures(version, extraFeatures) : extraFeatures;
+        String testFeatures = sandbox == null ? testFeatures(version, extraFeatures) : extraFeatures;
+        String features = relativePath.isEmpty() ? testFeatures : (testFeatures == null ? "" : testFeatures + " ") + "--http-relative-path=" + relativePath;
         String tag = E2eSettings.imageTag(version);
         String name = (sandbox == null ? "switchyard-keycloak-e2e-" + tag : "switchyard-keycloak-sandbox-" + cluster.toLowerCase(Locale.ROOT) + "-" + tag)
                 + (features == null ? "" : "-" + features.replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", ""))
@@ -988,7 +1004,8 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withEnv("KC_DB_PASSWORD", secrets.databasePassword())
                 .withEnv("KC_HOSTNAME", publicUrl)
                 .withEnv("KC_HTTP_ENABLED", "true")
-                .withEnv("KC_PROXY_HEADERS", "forwarded")
+                // the proxy sends X-Forwarded-* with switchyard.proxy-headers=xforwarded, as behind a shared ingress with a relative path
+                .withEnv("KC_PROXY_HEADERS", relativePath.isEmpty() ? "forwarded" : "xforwarded")
                 .withEnv("KC_HTTP_METRICS_HISTOGRAMS_ENABLED", "true")
                 .withEnv("KC_TRACING_ENDPOINT", OTLP_ENDPOINT)
                 .withEnv("KC_TRACING_SERVICE_NAME", "keycloak-" + cluster.toLowerCase(Locale.ROOT))
@@ -1001,7 +1018,8 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 // Keycloak's expiry tasks run every 15 seconds instead of every 15 minutes, so a test sees them run with the wrapped event store
                 .withEnv("KC_SPI_SCHEDULED__INTERVAL", "15")
                 .withExposedPorts(8080, 9000)
-                .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(5)));
+                // the management interface moves under the relative path too
+                .waitingFor(Wait.forHttp(relativePath + "/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(5)));
         container.withEnv(env);
         if (DEBUG) {
             // kc.sh opens the debug port without suspending; in the tests, a debugger attaches at the mapped port that the log names
@@ -1040,7 +1058,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
         }
         start(container);
         logDebugPort(container, "keycloak-" + name);
-        KeycloakNode node = new KeycloakNode(name, container, secrets.adminClientSecret());
+        KeycloakNode node = new KeycloakNode(name, container, secrets.adminClientSecret(), relativePath);
         if (sandbox != null) {
             // The admin console logs in at its realm's frontend URL; without this, it would log in through the proxy.
             node.admin().put("/master", Map.of("attributes", Map.of("frontendUrl", sandbox.adminUrl(name))));

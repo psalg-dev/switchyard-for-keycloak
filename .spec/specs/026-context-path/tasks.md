@@ -27,7 +27,13 @@ T-291 is done: the routing by markers, the code's marker removal and the selecti
 The path that reaches the cluster unchanged and the absolute-form write passed before the task as well, as forwarding never changed the path and T-290 already guards the absolute form; they stay as guards against a regression.
 In the held token request, `FakeCluster` holds its answer to the apply endpoint, so the proxy's own delivery cannot end the hold before the test checks it.
 The full verify on Windows without `SandboxIT` took 9:42, every test green.
-Next: T-292, the end-to-end test on a relative path; Keycloak's `--http-relative-path` is a build option, so the images take it at `kc.sh build`, not as `KC_HTTP_RELATIVE_PATH` at the start, as the plan says.
+T-292 is done: `ContextPathIT` runs both clusters on `/my-keycloak` behind the proxy with `xforwarded` on both sides, on the default upgrade path, and passed twice.
+While Switchyard records, it gets a frozen write refused on neither cluster, sees the proxy answer `404` where a node serves the extension's capture endpoint, and logs in across a drain to GREEN: the flow continues on BLUE by its cookie's marker, BLUE redeems the code without its marker, and the refresh during the drain reaches GREEN once the session arrived; after the switch GREEN refreshes the token.
+It checks Keycloak's answers to the measured forms on both versions, and that its health check moved under the relative path on the management port.
+Keycloak's `--http-relative-path` is a build option, as `kc.sh build --help` of 26.6.4 lists it, so the images take it at `kc.sh build`, not as `KC_HTTP_RELATIVE_PATH` at the start as the plan says; the plan's line needs the maintainer's amendment.
+The environment starts in about 61 seconds, above the 40 that `D-305` estimated, and the tests beyond it take 12 seconds, 10 of them the drain; the default build excludes the test, and with the root `/` the environment builds the same images with the same options.
+`-Dit.test` overrides the profile's includes and excludes, so the full verifies of T-290 … T-292 ran the extended tests too; the last took 10:49 with every test green.
+Next: T-293, the operations guide describes Keycloak on a context path.
 
 ## Tasks
 
@@ -49,7 +55,7 @@ Next: T-292, the end-to-end test on a relative path; Keycloak's `--http-relative
   Prerequisites: T-290, and the fix of the absolute-form request target on `main`.
   Done when: each new case is shown failing once against the code before the task, reported and then reverted, and the full verify is green.
 
-- [ ] **T-292 The end-to-end test on a relative path.**
+- [x] **T-292 The end-to-end test on a relative path.**
   `SwitchyardEnvironment.startWithProxy` with a relative path, `KeycloakNode.baseUrl()` and `ProxyNode.publicUrl()` with the path, the wait for `/my-keycloak/health/ready`; `ContextPathIT` in the extended profile's includes and the default build's excludes, with the login by authorization code while recording, the refresh, the refused frozen write, the `404` for the extension's endpoints, the cutover with a drain, and the measured forms sent straight to a node (`R-TST-21`, `D-305`).
   Runs in the main loop.
   Prerequisites: T-291.

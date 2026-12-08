@@ -161,6 +161,7 @@
                     <redirectTestOutputToFile>true</redirectTestOutputToFile>
                     <!-- D-50: only the profile extended runs these -->
                     <excludes>
+                        <exclude>**/ContextPathIT.java</exclude>
                         <exclude>**/MultiNodeIT.java</exclude>
                         <exclude>**/SpillIT.java</exclude>
                         <exclude>**/StatelessIT.java</exclude>
@@ -191,6 +192,7 @@
                         <artifactId>maven-failsafe-plugin</artifactId>
                         <configuration>
                             <includes>
+                                <include>**/ContextPathIT.java</include>
                                 <include>**/MultiNodeIT.java</include>
                                 <include>**/SpillIT.java</include>
                                 <include>**/StatelessIT.java</include>

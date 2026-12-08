@@ -19,10 +19,16 @@ public final class KeycloakNode {
     private final String name;
     private final GenericContainer<?> container;
     private final AdminClient admin;
+    private final String relativePath;
 
     KeycloakNode(String name, GenericContainer<?> container, String adminClientSecret) {
+        this(name, container, adminClientSecret, "");
+    }
+
+    KeycloakNode(String name, GenericContainer<?> container, String adminClientSecret, String relativePath) {
         this.name = name;
         this.container = container;
+        this.relativePath = relativePath;
         this.admin = new AdminClient(baseUrl(), adminClientSecret);
     }
 
@@ -30,9 +36,9 @@ public final class KeycloakNode {
         return name;
     }
 
-    /** The node's HTTP listener as mapped to the test JVM. */
+    /** The node's HTTP listener as mapped to the test JVM, with Keycloak's relative path. */
     public String baseUrl() {
-        return "http://" + container.getHost() + ":" + container.getMappedPort(8080);
+        return "http://" + container.getHost() + ":" + container.getMappedPort(8080) + relativePath;
     }
 
     /** The node's management interface as mapped to the test JVM. */
