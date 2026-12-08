@@ -3,12 +3,12 @@
 Status: living; a capability file of the living specs (`D-278`).
 
 This is the current contract of how the proxy enforces the freeze on the edits that Switchyard does not replicate (`C-14`): it classifies each public write as open, frozen or unknown, and refuses the frozen and unknown ones while Switchyard records, with a body that tells the caller only that the change is blocked for now.
-It collects the requirements `R-PRX-53` to `R-PRX-60` of [015](../specs/015-security-gaps/spec.md), as they hold now; no later spec restated them.
-The 015 spec keeps requirements of other capabilities and stays as it is.
+It collects the requirements `R-PRX-53` to `R-PRX-60` of [015](../specs/015-security-gaps/spec.md) and `R-PRX-112` of [026](../specs/026-context-path/spec.md), as they hold now; no later spec restated them, and 026 withdrew `A-68`.
+These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-PRX-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
 
-The code lives in `switchyard-proxy`, in the package `org.keycloak.switchyard.proxy.freeze`: `WriteGate` classifies and refuses in the interceptor of the public listener, `WriteRules` parses and matches the rules, `ScimMembersPatch` decides the SCIM exception, `KeycloakPath` in `….proxy.common` yields the forms of a path, shared with the block of the extension's paths, `WriteStats` counts, and `FreezeReadiness`, named "write freeze decided", is ready once the capture state is known, from the state file or from the first round of capture reports, which `WriteGate` reads from the state store in one snapshot; the built-in rules are the resource `builtin-rules.yaml`, and `OperatorRules` holds the operator's rules, shared with the configuration ([code map](../../docs/development/code-map.md)).
+The code lives in `switchyard-proxy`, in the package `org.keycloak.switchyard.proxy.freeze`: `WriteGate` classifies and refuses in the interceptor of the public listener, `WriteRules` parses and matches the rules, `ScimMembersPatch` decides the SCIM exception, `KeycloakPath` in `….proxy.common` yields the forms of a path, shared with the block of the extension's paths, and `KeycloakRoot` beside it removes Keycloak's relative path from them, `WriteStats` counts, and `FreezeReadiness`, named "write freeze decided", is ready once the capture state is known, from the state file or from the first round of capture reports, which `WriteGate` reads from the state store in one snapshot; the built-in rules are the resource `builtin-rules.yaml`, and `OperatorRules` holds the operator's rules, shared with the configuration ([code map](../../docs/development/code-map.md)).
 
 ## Goal
 
@@ -29,7 +29,7 @@ Out of scope:
 - The counts of refused and unknown writes in the status JSON and on the status page (`R-STA-18`, `R-STA-19`), the timeline's entries for the rules file (`R-STA-21`), and the freeze while the proxy starts without a state file (`R-PRX-100`, from [023](../specs/023-review-findings/spec.md), which the proxy's state and status hold).
 - The metrics of the freeze ([Observability](observability.md), `R-MET-15`, `R-MET-16`).
 - The tests that classify each version's write endpoints and the end-to-end test of the freeze ([Sandbox and tests](sandbox-and-tests.md), `R-TST-2`, `R-TST-3`).
-- The block of the extension's paths on the public listener (`R-PRX-39`, `R-PRX-40`), whose forms of a path the freeze reuses.
+- The block of the extension's paths on the public listener (`R-PRX-39`, `R-PRX-40`), whose forms of a path the freeze reuses, and the path below Keycloak's relative path, which the freeze classifies as the block does (`R-PRX-109`, `R-PRX-110`, in [Routing and cutover](routing-and-cutover.md)).
 - Traffic that bypasses the proxy, which the preconditions forbid (`D-213`, the removed `L-27`), realm imports at startup, and endpoints that change data on a `GET`.
 - Replicating structural edits (`D-105`), UMA (`D-124`) or organization invitations, which the roadmap keeps as ideas.
 
@@ -98,6 +98,8 @@ Out of scope:
   Why fail closed while recording and warn while asleep (user decision): failing closed keeps an endpoint that the built-in rules miss from changing one cluster only, and the warnings while asleep let the operator find custom endpoints and add rules before waking; this keeps `D-126`'s failing closed and adds the warning.
 - **R-PRX-58** THE proxy SHALL classify the path in every form that Keycloak resolves, as `R-PRX-40` does for the extension's paths, and SHALL treat a write as frozen when any of its forms is frozen, and as unknown when any is unknown and none is frozen, so an encoding cannot turn a write into an open one.
   The forms are the path split into segments and then percent-decoded, and the path decoded and then split, so an encoded slash splits a segment only in the second, each without matrix parameters, empty and `.` segments, with `..` resolved and the case kept (`A-70`); a path that does not decode is answered `400` before any classification (`R-PRX-40`).
+- **R-PRX-112** THE paths that the proxy prints, such as the unknown writes on the status page and in its log, the custom endpoints of the preflight check and the `next` texts of refusals, SHALL be relative to Keycloak's relative path, as the operator writes them in the rules file.
+  The unknown writes' keys come from the forms below the relative path (`R-PRX-109`), and the preflight builds its custom endpoints from resource IDs as `/realms/{realm}/…`, so neither needs more than the classification below the relative path.
 - **R-PRX-59** THE body of a refusal, unless a rule sets its own body (`R-CFG-12`), SHALL say only that the change is blocked for now: `{"errorMessage":"…"}`, as Keycloak's admin API answers an error, and `{"error":"temporarily_unavailable","error_description":"…"}` for the OAuth-style endpoints, dynamic client registration, the protection API and SSF's stream management, which the built-in rules mark with `errorStyle: oauth`; an unknown write gets the first.
   The message SHALL be the rule's message or else the configured one (`R-CFG-14`), followed by the reference of the rule or the unknown key in parentheses, such as `(reference 3f9a2c1d)` (`R-LOG-8`); the body SHALL not name Switchyard, the capture state, the code, the rule, the method or the path, which an operator finds in the log through the reference (`R-LOG-8`); every refusal, also one with a rule's own body, SHALL carry `Cache-Control: no-store`, so no cache along the way keeps a refusal or its reference.
   Why (user decision, `D-205`): the caller may hold no more than a token, sometimes none, and naming Switchyard, its state, the rule or the path would show an attacker the infrastructure, its upgrade schedule and the custom endpoints, and the advice to edit both clusters directly would point at a way around the freeze; the administrator finds the rule through the reference in the log.
@@ -122,7 +124,8 @@ Those that do are under their requirement.
 
 ## Assumptions
 
-- **A-68** Keycloak runs without a relative path, as the proxy already assumes for the extension's paths (`R-PRX-39`).
+- **A-68** (withdrawn) Keycloak runs without a relative path, as the proxy already assumes for the extension's paths (`R-PRX-39`).
+  Withdrawn in 026: Keycloak may run on a relative path, and `R-PRX-109` and `R-PRX-110` replace it.
 - **A-69** The admin and account consoles show the `error` or else the `errorMessage` of a response they cannot complete, and its `error_description` below it, as Keycloak's shared UI code does in 26.6 to 26.8.
 - **A-70** Keycloak's paths are case-sensitive and it ignores headers that override the method, so the method and the normalized path decide which endpoint answers; the 015 plan confirmed it on each supported version.
 
@@ -130,7 +133,9 @@ Those that do are under their requirement.
 
 | Requirements | Verified by |
 |---|---|
-| `R-PRX-53`, `R-PRX-58`, `A-68`, `A-70` | `KeycloakPathTest` (forms), `WriteGateTest` (classification order, any form frozen, reads never classified, absolute-form target), `PublicBlockIT` |
+| `R-PRX-53`, `R-PRX-58`, `A-70` | `KeycloakPathTest` (forms), `WriteGateTest` (classification order, any form frozen, reads never classified, absolute-form target), `PublicBlockIT` |
+| `A-68` (withdrawn) | as `R-PRX-109` and `R-PRX-110`, in [Routing and cutover](routing-and-cutover.md#verification) |
+| `R-PRX-112` | `ContextPathTest` (an unknown write below the relative path is counted under a key without it, the key that the status page and the log print); the preflight's custom endpoints and the `next` texts have no test of their own below a relative path |
 | `R-PRX-54`, `R-PRX-55` | `BuiltInRulesTest` (each write endpoint of each supported version classified as expected, none unknown), `ScimMembersPatchTest` |
 | `R-PRX-56`, `R-PRX-57`, `R-PRX-59`, `R-PRX-60`, `A-69` | `WriteGateTest` (status, codes, both body styles with the configured or the rule's message and the reference, nothing else in the body, `Cache-Control: no-store`, CORS, no upstream contacted, the connection reused after a refused body on HTTP/1.1 and HTTP/2, forwarded while asleep) |
 | `R-PRX-53` … `R-PRX-59` end to end | `FreezeIT` (refused writes reach neither cluster, the body holds the message and the reference, open writes and the SCIM members `PATCH` pass and replicate, an operator's rule, all forwarded while asleep) |
@@ -139,3 +144,4 @@ Those that do are under their requirement.
 
 - [015](../specs/015-security-gaps/spec.md), [plan](../specs/015-security-gaps/plan.md) and [tasks](../specs/015-security-gaps/tasks.md) added the classification and the refusal of writes (`R-PRX-53` to `R-PRX-60`), implementing `D-126` and `D-185` of Milestone 2f, with `D-193`, `D-195`, `D-197`, `D-198`, `D-204` and `D-205`; it removed `L-35` and narrowed `L-26` to permission requests at the token endpoint and `L-27` to traffic that bypasses the proxy.
 - [023](../specs/023-review-findings/spec.md) added the freeze while the proxy starts without a state file (`R-PRX-100`, `D-270`), which the proxy's state and status hold.
+- [026](../specs/026-context-path/spec.md) classified writes below Keycloak's relative path (`R-PRX-109`, `R-PRX-110`, which [Routing and cutover](routing-and-cutover.md) holds), printed their paths without it (`R-PRX-112`) and withdrew `A-68`.

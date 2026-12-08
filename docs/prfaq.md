@@ -69,7 +69,7 @@ Rollback uses exactly the same mechanism as the forward switch.
 - Send all traffic to the clusters through the proxy, including back-channel and admin calls.
 - Take the database copy after installing and configuring the extension on every node.
 - Don't rotate realm keys.
-- Use the same public hostname on both clusters.
+- Use the same public hostname on both clusters, and the same context path if Keycloak has one.
 - Keep the clocks of the proxy and the nodes in sync within 2 seconds.
 - Run LDAP and federation syncs only on the active cluster.
 - Freeze configuration changes to realms, clients, roles, groups, organizations, identity providers and flows.

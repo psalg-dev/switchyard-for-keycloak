@@ -34,6 +34,7 @@ A check that the proxy or the extension can verify on its own is tested in that 
 
 Tests that need an environment of their own or many repeated runs, such as several nodes per cluster or the `stateless` feature, run only with `./mvnw -B verify -Pextended`.
 A new one goes into the profile's includes and the default build's excludes in `switchyard-e2e/pom.xml`.
+`-Dit.test` replaces these includes and excludes, so it runs a test of the extended profile without `-Pextended`.
 They run where a feature's plan says, at the end of each feature's implementation, and weekly in CI.
 
 ## Screenshots and the recording

@@ -1,10 +1,10 @@
 # Routing and cutover
 
-Status: living; moved from the specs 001 to 004, 009, 013, 022 and 023 (`D-278`).
+Status: living; moved from the specs 001 to 004, 009, 013, 022, 023 and 026 (`D-278`).
 
-This is the current contract of how the Switchyard proxy routes public traffic and switches it between `BLUE` and `GREEN`: the routing by mode, the login markers, the forwarded headers, the block of the extension's paths, the hold of a request while draining, and the cutover with its endpoint, its transitions, the entry step, the drain, the closing step and `force`.
-Its code home is the module `switchyard-proxy`, package `org.keycloak.switchyard.proxy.routing`: `PublicRoutes`, `Routing`, `Markers`, `ForwardedParser`, `TrustedProxies`, `ExtensionPaths`, `RequestHold`, `CutoverCheck`, `CutoverRun`, `Cutover`, `ForcedCutover` and `RoutingReadiness`; `Mode`, `HttpClients` and `KeycloakPath`, shared with the freeze, sit in `….proxy.common`, and the cutover endpoint in `ManagementRoutes` in the root package ([code map](../../docs/development/code-map.md)).
-It collects the routing and cutover requirements (`R-PRX-*`, and `R-DLV-12`, `R-DLV-13` and `R-DLV-19` of the entry step) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [018](../specs/018-queue-spill/spec.md), [022](../specs/022-cutover-body/spec.md) and [023](../specs/023-review-findings/spec.md), as they hold now, with the latest restatement of each.
+This is the current contract of how the Switchyard proxy routes public traffic and switches it between `BLUE` and `GREEN`: the routing by mode, the login markers, the forwarded headers, the block of the extension's paths, the path below Keycloak's relative path, the hold of a request while draining, and the cutover with its endpoint, its transitions, the entry step, the drain, the closing step and `force`.
+Its code home is the module `switchyard-proxy`, package `org.keycloak.switchyard.proxy.routing`: `PublicRoutes`, `Routing`, `Markers`, `ForwardedParser`, `TrustedProxies`, `ExtensionPaths`, `RequestHold`, `CutoverCheck`, `CutoverRun`, `Cutover`, `ForcedCutover` and `RoutingReadiness`; `Mode`, `HttpClients`, `KeycloakPath`, `KeycloakRoot` and `RequestTarget`, shared with the freeze, sit in `….proxy.common`, and the cutover endpoint in `ManagementRoutes` in the root package ([code map](../../docs/development/code-map.md)).
+It collects the routing and cutover requirements (`R-PRX-*`, and `R-DLV-12`, `R-DLV-13` and `R-DLV-19` of the entry step) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [018](../specs/018-queue-spill/spec.md), [022](../specs/022-cutover-body/spec.md), [023](../specs/023-review-findings/spec.md) and [026](../specs/026-context-path/spec.md), as they hold now, with the latest restatement of each.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-PRX-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -19,7 +19,7 @@ Personas: the [administrator](../personas.md#administrator-new-to-switchyard), w
 
 ## Scope
 
-In scope: the public listener, the routing by mode and while draining, the markers on the `AUTH_SESSION_ID` cookie and the authorization code, the forwarded headers it reads from a trusted proxy and sends to the clusters, the block of the extension's paths, the lifetime of pooled connections, the hold of a request while draining, the cutover endpoint and its body, the transitions, the entry step, the drain, the closing step and the forced cutover.
+In scope: the public listener, the routing by mode and while draining, the markers on the `AUTH_SESSION_ID` cookie and the authorization code, the forwarded headers it reads from a trusted proxy and sends to the clusters, the block of the extension's paths, the path below Keycloak's relative path, the lifetime of pooled connections, the hold of a request while draining, the cutover endpoint and its body, the transitions, the entry step, the drain, the closing step and the forced cutover.
 
 Out of scope:
 
@@ -94,6 +94,22 @@ Out of scope:
   Why on the path as Keycloak resolves it: nothing outside needs the extension's endpoints, and a match on the raw path lets encoded or dot-segment variants through; administrators send a resync to the cluster's URL on the internal network (`D-85`).
   Rejected: keeping the resync public, as an admin token suffices; rejecting all encoded slashes and path parameters.
   Revisit: when administrators need the resync from outside, or when the extension adds a path outside these prefixes.
+
+### Keycloak on a relative path
+
+- **R-PRX-109** WHERE the relative path is not `/`, WHEN a public request's path, in a form that Keycloak resolves (`R-PRX-40`), begins with the segments of the relative path, THE proxy SHALL apply every rule that reads the path to the rest of that form, as it applies them to the whole path of a Keycloak at `/`; this covers the blocked extension endpoints (`R-PRX-8`, `R-PRX-39`, `R-PRX-40`), the freeze and the paths of the rules file (`R-PRX-58`), the holds (`R-PRX-19`) and the routing by markers while draining.
+  The relative path matches whole segments only, in each form, so `/my-keycloak-old/realms/…` and `/my-keycloak/%2e%2e/realms/…` are not under `/my-keycloak`.
+  The proxy takes the relative path from the cluster URLs (`R-CFG-17`); this requirement extends the rules it names without changing their text.
+  Why the rules that guard something, the blocked extension endpoints, the freeze and the hold's keys, remove the relative path from each normalized form of the path, not from the raw path (`D-301`): a raw prefix check misses `/foo/../my-keycloak/realms/x/switchyard/apply`, whose raw path does not begin with the prefix but which a Keycloak that resolves dot segments would serve; the proxy already matches every form for this reason (`R-PRX-40`, `D-85`), and Keycloak 26.6 and 26.8 answering `400` to such paths is not a guarantee.
+  Rejected: stripping the raw prefix once per request and giving every rule the rest, for the bypass above.
+  Why the rules that match the raw path by pattern, the routing by markers and the selection of token and logout requests for the holds, get the raw path with the raw prefix removed (`D-302`): they match only the normalized form, and Keycloak answers `400` to the others, so the request they would miss reaches nothing; they guard consistency, not access, and the freeze and the extension block stay on `D-301`.
+  Rejected: rewriting them to match segments, a larger change that brings nothing today; the proxy answering `400` itself for a path that is not normalized, as Keycloak's own check also refuses encoded characters such as `%6d` in a realm name, which the proxy would have to reproduce without knowing it fully, and a wrong `400` would break a legitimate admin path.
+  Revisit: if Keycloak resolves paths in a way `KeycloakPath` does not model, if a hop between the proxy and Keycloak normalizes paths, or if Keycloak stops answering `400` to the forms that are not normalized, which `ContextPathIT` checks on each run of the extended tests.
+- **R-PRX-110** WHERE the relative path is not `/`, WHEN a public request's path does not begin with the relative path, THE proxy SHALL apply the rules to the path as it is, as it does today.
+  Why not skip the rules: a path outside the relative path reaches nothing in Keycloak (`A-82`), so a refusal or a hold costs nothing, while skipping them would open the freeze and the blocked endpoints to any path that the proxy normalizes differently from Keycloak.
+  With `R-PRX-109` it replaces the write freeze's withdrawn `A-68`.
+- **R-PRX-111** THE proxy SHALL forward a public request's path unchanged, with or without a relative path.
+  So both clusters serve the same path as the public URL, and the proxy refuses to start when their paths differ (`R-CFG-17`); rewriting paths, such as `BLUE` on `/auth` and `GREEN` on `/`, and an upgrade that changes the relative path are out of scope.
 
 ### Routing while draining
 
@@ -242,6 +258,8 @@ Those that do are under their requirement.
 - **A-73** In Keycloak 26.6.4, 26.7.5 and 26.8.2, the admin API names a user as `users/{id}` under `/admin/realms/{realm}/`, and so do the admin extensions that name one, such as `ui-ext/effective-roles/users/{id}`, `ui-ext/role-mapping-delete/users/{id}` and `attack-detection/brute-force/users/{id}`, while the admin API v2 has only clients (`AdminApi` in 26.8.2) or is missing (26.6.4).
 - **A-78** No script sent both a body and the query parameters to the cutover before 022; the proxy ignored the cutover's body then, so a script that sent one did so by accident.
 - **A-80** Browsers send `Content-Length` with a form, also over HTTP/2, so a form without a length (`R-PRX-103`) comes from scripted clients rather than from users' browsers.
+- **A-82** Keycloak serves nothing that changes state outside its relative path; with `--http-relative-path`, a request outside it gets a `404` or a redirect to it.
+  The 026 plan measured it on 26.6.4 and 26.8.2: `/` answers `302` to the relative path and every other path outside it `404`; the relative path matches case-sensitively by whole segments; paths that are not normalized, such as `/foo/../my-keycloak/…`, `//my-keycloak/…` or `/my-keycloak/realms/master/%73witchyard/x`, answer `400`; and the management interface moves under the relative path too, as `--http-management-relative-path` defaults to `--http-relative-path`.
 
 ## Verification
 
@@ -264,6 +282,10 @@ Those that do are under their requirement.
 | `R-PRX-103` | `HoldTest` (a token request over HTTP/2 without a length is held and its marker stripped; a form past the limit arrives whole) |
 | `R-PRX-87` … `R-PRX-89` | `CutoverTest` |
 | `R-PRX-90` | `AdviceTest`, `ManagementLogTest` |
+| `R-PRX-109` | `KeycloakRootTest` (the forms below the root, also of `/foo/../my-keycloak/…`, `//my-keycloak/…`, a path parameter and an encoded character, and `strip` of whole segments); `ContextPathTest` (below the root: the extension's paths answer `404`, also through a dot segment, a frozen write and an absolute-form write are refused while recording, a token request's code loses its marker, a token request is held during a drain, and a flow continuation follows its marker); `RequestHoldTest` (the admin keys and the realm below the root); `ContextPathIT` |
+| `R-PRX-110` | `KeycloakRootTest` (a path without the root, and the sibling `/my-keycloak-old` keep all their segments, and `/my-keycloak/%2e%2e/…` resolves to a path that is not below the root); `ContextPathTest` (the extension's path outside the root answers `404`); the existing tests, which run with the root `/` |
+| `R-PRX-111` | `ContextPathTest` (the fake cluster receives the path unchanged); `ContextPathIT` |
+| `A-82` | `ContextPathIT` (the measured forms sent straight to a node answer `404`, `302` or `400`; the health check below the relative path on the management port) |
 
 ## History
 
@@ -276,3 +298,4 @@ Those that do are under their requirement.
 - [018](../specs/018-queue-spill/spec.md) restated `R-PRX-12` with the refusal `BACKLOG_SPILLED`.
 - [022](../specs/022-cutover-body/spec.md) moved the cutover's values into a JSON body (`R-PRX-87` to `R-PRX-90`) and restated `R-PRX-10`, with `D-253` and `D-254`.
 - [023](../specs/023-review-findings/spec.md) allowed one cutover request at a time through the entry step and checked the clusters again after the preflight (`R-PRX-101`, `R-PRX-104`), kept delivering before the answer until the drain (`R-DLV-19`), and read forms without a length (`R-PRX-103`), with `D-271`, `D-274` and `A-80`.
+- [026](../specs/026-context-path/spec.md) applied the rules that read a path below Keycloak's relative path and forwarded the path unchanged (`R-PRX-109` to `R-PRX-111`), with `D-301`, `D-302` and `A-82`, folded in above.

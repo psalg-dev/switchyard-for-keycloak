@@ -37,7 +37,7 @@ A capability's readiness check sits in its package, and each test sits in the pa
 
 | Package | Classes | May import |
 |---|---|---|
-| `common` | `KeycloakPath`, `Mode`, `StatusCode`, `QueuedBatch`, `ClusterVersions`, `CacheClusterSummary`, `Sequencer`, `ReadinessMonitor`, `HttpClients`, `SwitchyardConfig`, `UnknownOptions`, `RateLimitedLog`, `BearerAuth`, `BearerCaller`, `Tracing`, `ObservedCapture`, `Blocker` | no other package of the proxy |
+| `common` | `KeycloakPath`, `KeycloakRoot`, `RequestTarget`, `Mode`, `StatusCode`, `QueuedBatch`, `ClusterVersions`, `CacheClusterSummary`, `Sequencer`, `ReadinessMonitor`, `HttpClients`, `SwitchyardConfig`, `UnknownOptions`, `RateLimitedLog`, `BearerAuth`, `BearerCaller`, `Tracing`, `ObservedCapture`, `Blocker` | no other package of the proxy |
 | `state` | `StateStore`, `FileStateStore`, `InMemoryStateStore`, `Timeline`, `StateReadiness`, `StateMetrics` | `common` |
 | `queue` | `SwitchyardEventStore`, `InMemoryEventStore`, `Deliverer`, `DeliveryWorker`, `FailedBatch`, `SegmentFiles`, `SpillCipher`, `SpillDirectory`, `SpillPayload`, `SpillCorruptException`, `ShutdownReport`, `TargetStats`, `ParkedKeyResync`, `QueueMetrics` | `common`, `state` |
 | `freeze` | `WriteGate`, `WriteRules`, `ScimMembersPatch`, `WriteStats`, `OperatorRules`, `FreezeReadiness`, `FreezeMetrics` | `common`, `state` |

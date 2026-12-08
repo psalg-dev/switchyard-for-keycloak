@@ -10,7 +10,7 @@ Runs the organization's Keycloak and plans an upgrade with Switchyard, maybe the
 
 - Needs: to judge whether Switchyard fits the deployment, install it without downtime, and run one upgrade and, if needed, a rollback, without reading code, tests or specs.
 - Reads: `README.md`, `docs/operations.md`, `docs/sandbox.md`.
-- Specified in: [008](specs/008-adoption/spec.md), [009](specs/009-hardening/spec.md) (preflight check, actionable status page), [011](specs/011-metrics/spec.md) (queue sizing), [018](specs/018-queue-spill/spec.md) (heap and disk sizing), [015](specs/015-security-gaps/spec.md) (a refused edit in the admin console), [013](specs/013-completeness/spec.md) (adding the proxy in front of running clusters), [022](specs/022-cutover-body/spec.md) (the upgrade's script).
+- Specified in: [008](specs/008-adoption/spec.md), [009](specs/009-hardening/spec.md) (preflight check, actionable status page), [011](specs/011-metrics/spec.md) (queue sizing), [018](specs/018-queue-spill/spec.md) (heap and disk sizing), [015](specs/015-security-gaps/spec.md) (a refused edit in the admin console), [013](specs/013-completeness/spec.md) (adding the proxy in front of running clusters), [022](specs/022-cutover-body/spec.md) (the upgrade's script), [026](specs/026-context-path/spec.md) (Keycloak on a context path of a shared ingress).
 
 ## On-call SRE
 
@@ -18,7 +18,7 @@ Is on call during the migration window, did not set Switchyard up, and has to de
 
 - Needs: a runbook from symptom to action, status fields with their healthy ranges, log lines that say what to do, and the difference between lost and delayed changes.
 - Reads: the status page and the status JSON, the logs, `docs/operations.md`.
-- Specified in: [008](specs/008-adoption/spec.md) (runbook, the Compose example to train the commands, rebuilding `GREEN` to train again), [009](specs/009-hardening/spec.md) (logging, actionable status page, forced rollback), [011](specs/011-metrics/spec.md) (metrics and alerts), [015](specs/015-security-gaps/spec.md) (refusals, unknown writes, the rules file, urgent edits), [013](specs/013-completeness/spec.md) (taking the proxy out again), [018](specs/018-queue-spill/spec.md) (the queue while a cluster takes no batches), [022](specs/022-cutover-body/spec.md) (switching by hand).
+- Specified in: [008](specs/008-adoption/spec.md) (runbook, the Compose example to train the commands, rebuilding `GREEN` to train again), [009](specs/009-hardening/spec.md) (logging, actionable status page, forced rollback), [011](specs/011-metrics/spec.md) (metrics and alerts), [015](specs/015-security-gaps/spec.md) (refusals, unknown writes, the rules file, urgent edits), [013](specs/013-completeness/spec.md) (taking the proxy out again), [018](specs/018-queue-spill/spec.md) (the queue while a cluster takes no batches), [022](specs/022-cutover-body/spec.md) (switching by hand), [026](specs/026-context-path/spec.md) (health checks and metrics below a context path).
 
 ## Security reviewer
 
@@ -26,7 +26,7 @@ Approves Switchyard before it may touch production, since it carries password ha
 
 - Needs: a threat model that matches the code, secure defaults, guidance for the secret and the key, audit attribution, and a supply chain they can verify.
 - Reads: `SECURITY.md`, `docs/threat-model.md`, `docs/operations.md`.
-- Specified in: [007](specs/007-release/spec.md) (signing, SBOM, provenance), [008](specs/008-adoption/spec.md) (secret guidance), [009](specs/009-hardening/spec.md) (secret checks, authentication and audit logging), [016](specs/016-login-failures/spec.md) (brute-force detection across a switch), [015](specs/015-security-gaps/spec.md) (the enforced freeze, what a refusal reveals, the rules an operator opened).
+- Specified in: [007](specs/007-release/spec.md) (signing, SBOM, provenance), [008](specs/008-adoption/spec.md) (secret guidance), [009](specs/009-hardening/spec.md) (secret checks, authentication and audit logging), [016](specs/016-login-failures/spec.md) (brute-force detection across a switch), [015](specs/015-security-gaps/spec.md) (the enforced freeze, what a refusal reveals, the rules an operator opened), [026](specs/026-context-path/spec.md) (the freeze and the blocked endpoints below a context path).
 
 ## Application owner
 
