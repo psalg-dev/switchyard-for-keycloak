@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.switchyard.common.CaptureState;
+import org.keycloak.switchyard.proxy.RawRequest;
 import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
@@ -272,6 +273,14 @@ class MarkerTest {
                 "grant_type=authorization_code&code=abc", "grant_type=refresh_token&code=abc~sy-blue",
                 "grant_type=authorization_code&code=abc~sy-blue", "grant_type=authorization_code&code=abc~sy-blue"),
                 seen.stream().map(Seen::body).toList());
+    }
+
+    @Test
+    void stripsTheCodeMarkerOfATokenRequestWithAnAbsoluteFormTarget() throws Exception {
+        drain(Mode.DRAINING_TO_GREEN);
+        assertEquals(200, RawRequest.send(publicUrl.getPort(), "POST", "http://x" + TOKEN, FORM,
+                "grant_type=authorization_code&code=abc~sy-blue"));
+        assertEquals(List.of(new Seen("blue", TOKEN, "", "", "38", "grant_type=authorization_code&code=abc")), seen);
     }
 
     @Test
