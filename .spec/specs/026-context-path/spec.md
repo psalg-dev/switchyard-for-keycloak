@@ -1,6 +1,8 @@
 # 026 Keycloak on a context path
 
-Status: accepted.
+Status: accepted; frozen.
+
+The requirements now live in the [configuration](../../capabilities/configuration.md), [routing and cutover](../../capabilities/routing-and-cutover.md), [write freeze](../../capabilities/write-freeze.md), [sandbox and tests](../../capabilities/sandbox-and-tests.md) and [docs](../../capabilities/docs.md) capabilities; this spec is history.
 
 ## Goal
 

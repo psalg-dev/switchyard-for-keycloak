@@ -1,6 +1,6 @@
 # 026 Keycloak on a context path: tasks
 
-Status: done, awaiting acceptance.
+Status: accepted; all tasks done; frozen.
 
 Tasks implement [plan.md](plan.md) for [spec.md](spec.md), one at a time, in this order: the root and its start check, the rules that guard, the rules that match by pattern, the end-to-end test, the docs and the closing review.
 A task is done when its "Done when" items hold and `./mvnw -B verify` is green from the repository root, with the runtime reported; a task that changes only Markdown passes markdownlint, lychee and `CheckIds.java` instead.
@@ -42,9 +42,10 @@ The roadmap lists the feature as done; the PRFAQ's preconditions name the same c
 No limitation is added: an ingress that strips the path in front of a Keycloak with a relative path is an unsupported setup with a documented alternative, not a behaviour of Switchyard.
 `dev/ci.sh docs lint` was replaced, as for T-293, by markdownlint-cli2, lychee offline with fragments from its container image and `CheckIds.java`.
 The plain `./mvnw -B verify` at the end of the feature took 5:57 on Windows, within the budget, with every test green, `SandboxIT` among them, and without `ContextPathIT`, which the default build excludes.
-Next: the maintainer's acceptance.
 The maintainer settled the open questions: the plan now builds the images with `--http-relative-path` and has a `@Singleton @Startup` producer, the spec and the guides say that Keycloak builds its URLs from the path of a full `--hostname` and ignores `X-Forwarded-Prefix` then, `D-305` and `R-TST-21` give the environment's start as 60 to 90 seconds, and `R-PRX-112` exempts the `DEBUG` line of each refusal.
 The maintainer settled the last one, older than 026: `R-PRX-62` now says the proxy sends the last value of `X-Forwarded-Prefix`, as `ForwardedParser` does for every `X-Forwarded-*` header but `-For`, where `A-71` records that Quarkus takes the first; `ForwardedParserTest` pins the last prefix.
+CI on `main` passed at `f5e3a40`, and the maintainer accepted the feature.
+Next: none.
 
 ## Tasks
 
