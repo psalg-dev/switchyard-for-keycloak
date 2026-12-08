@@ -5,7 +5,6 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -28,7 +27,10 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.Refusals;
 import org.keycloak.switchyard.proxy.common.Mode;
@@ -42,6 +44,7 @@ import org.keycloak.switchyard.proxy.common.StatusCode;
  */
 @QuarkusTest
 @TestProfile(StateFileTest.Profile.class)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class StateFileTest {
 
     private static final int PORT = 19093;
@@ -121,15 +124,18 @@ class StateFileTest {
     }
 
     @Test
+    @Order(1)
     void keepsTheModeOfTheEarlierStartAndPersistsEachCutover() throws Exception {
         assertEquals(Mode.DRAINING_TO_GREEN, state.current().mode());
         assertNotNull(state.current().drainDeadline(), "a drain from an earlier start without a deadline gets one");
         await("green to be ready").pollInterval(Duration.ofMillis(5)).until(() -> readiness.isReady(ClusterName.GREEN));
 
-        assumeTrue(DIRECTORY.toFile().setWritable(false) && !Files.isWritable(DIRECTORY));
         try {
-            HttpResponse<String> response = cutover(Mode.GREEN, "0s");
-            Refusals.assertRefusal(response, 503, StatusCode.STATE_FILE_NOT_WRITABLE, "switchyard-state.json", "make the state directory writable");
+            // Windows keeps a directory writable whatever its read-only flag says, so the failed write is tested elsewhere only.
+            if (DIRECTORY.toFile().setWritable(false) && !Files.isWritable(DIRECTORY)) {
+                HttpResponse<String> response = cutover(Mode.GREEN, "0s");
+                Refusals.assertRefusal(response, 503, StatusCode.STATE_FILE_NOT_WRITABLE, "switchyard-state.json", "make the state directory writable");
+            }
         } finally {
             DIRECTORY.toFile().setWritable(true);
         }
@@ -142,8 +148,9 @@ class StateFileTest {
         assertEquals("cutover", state.current().changedBy());
     }
 
-    // R-STA-17
+    // R-STA-17; runs after the cutover to GREEN, as a clear while draining keeps the drain's entry
     @Test
+    @Order(2)
     void clearingTheTimelineStartsANewOneWithTheCallerAndSurvivesARestart() throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + managementPort + "/q/switchyard/timeline/clear"))
                 .header("Authorization", "Bearer test-secret-at-least-32-bytes-long")
