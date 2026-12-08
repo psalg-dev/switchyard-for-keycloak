@@ -108,6 +108,11 @@ class MarkerTest {
 
     /** Echoes the cluster; replies with the {@code X-Set-Cookie} header, split at {@code " | "}, as cookies and, for {@code /redirect}, with {@code to} as the Location. */
     private static void handle(String cluster, HttpServerRequest req) {
+        // the proxy's own capture polls would land between a test's requests
+        if (req.path().equals("/realms/master/switchyard/capture")) {
+            req.response().setStatusCode(404).end();
+            return;
+        }
         req.body().onSuccess(body -> {
             seen.add(new Seen(cluster, req.uri(), String.join("|", req.headers().getAll("Cookie")),
                     String.join("|", req.headers().getAll("X-Repeat")),
