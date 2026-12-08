@@ -3,6 +3,7 @@ package org.keycloak.switchyard.proxy.routing;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.keycloak.switchyard.proxy.TestBodies.BODY;
 import static org.keycloak.switchyard.proxy.TestBodies.NONCE;
@@ -16,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,9 +40,12 @@ import org.keycloak.switchyard.common.SessionLogout;
 import org.keycloak.switchyard.common.SwitchyardBatch;
 import org.keycloak.switchyard.common.SwitchyardItem;
 import org.keycloak.switchyard.proxy.FakeCluster;
+import org.keycloak.switchyard.proxy.RawRequest;
+import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.common.ReadinessMonitor;
 import org.keycloak.switchyard.proxy.common.StatusCode;
 import org.keycloak.switchyard.proxy.freeze.WriteStats;
+import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
 /** The proxy in front of a Keycloak on the relative path {@code /my-keycloak}, as both cluster URLs name it (R-PRX-109 … R-PRX-112). */
@@ -80,6 +85,12 @@ class ContextPathTest {
     @Inject
     ObjectMapper mapper;
 
+    @Inject
+    SwitchyardEventStore store;
+
+    @Inject
+    RequestHold hold;
+
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
     @BeforeAll
@@ -106,11 +117,13 @@ class ContextPathTest {
     void recording() {
         blue.requests.clear();
         green.requests.clear();
+        blue.lastBody = null;
         modes.setCapture(CaptureState.RECORDING, "test");
     }
 
     @AfterEach
     void sleeping() {
+        modes.compareAndSet(modes.current().mode(), Mode.BLUE, "test");
         modes.setCapture(CaptureState.SLEEPING, "test");
     }
 
@@ -151,6 +164,78 @@ class ContextPathTest {
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(batch))).build(), HttpResponse.BodyHandlers.ofString());
         assertTrue(response.statusCode() == 200 || response.statusCode() == 202, response.body());
         await("the delivery to GREEN").atMost(Duration.ofSeconds(10)).until(() -> green.requests.contains("POST " + PREFIX + "/realms/master/switchyard/apply"));
+    }
+
+    @Test
+    void aTokenRequestLosesTheMarkerOfItsCodeBelowTheRelativePath() throws Exception {
+        var response = send("POST", PREFIX + "/realms/r/protocol/openid-connect/token", "grant_type=authorization_code&code=abc.def~sy-blue",
+                "application/x-www-form-urlencoded");
+        assertEquals(404, response.statusCode());
+        assertEquals("grant_type=authorization_code&code=abc.def", blue.lastBody);
+    }
+
+    @Test
+    void aTokenRequestIsHeldWhileADrainQueuesItsSessionBelowTheRelativePath() throws Exception {
+        // the batch stays in flight to GREEN until the test lets the fake cluster answer
+        green.applyHold = new CompletableFuture<>();
+        try {
+            long heldBefore = hold.held(ClusterName.GREEN);
+            assertTrue(modes.compareAndSet(modes.current().mode(), Mode.DRAINING_TO_GREEN, "test"));
+            store.store(new SwitchyardBatch(SwitchyardBatch.SCHEMA_VERSION, UUID.randomUUID(), ClusterName.BLUE, "26.6.4", "0123456789abcdef", "r", 1L,
+                    List.of("u2"), List.of("s2"), null, List.of(SwitchyardItem.of(new SessionLogout("s2", "u2"), NONCE, BODY)), null, null));
+            var response = http.sendAsync(HttpRequest.newBuilder(URI.create("http://localhost:" + publicUrl.getPort() + PREFIX + "/realms/r/protocol/openid-connect/token"))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString("refresh_token=" + jwt("{\"sub\":\"u2\",\"sid\":\"s2\"}"))).build(), HttpResponse.BodyHandlers.ofString());
+            await("the token request held").atMost(Duration.ofSeconds(10)).until(() -> hold.held(ClusterName.GREEN) == heldBefore + 1);
+            assertFalse(response.isDone(), "the request is held until the batch is delivered");
+            assertFalse(green.requests.stream().anyMatch(request -> request.contains("/token")), "the held request reached no cluster");
+            green.applyHold.complete(null);
+            assertEquals(404, response.get(10, TimeUnit.SECONDS).statusCode());
+            assertTrue(green.requests.contains("POST " + PREFIX + "/realms/r/protocol/openid-connect/token"), green.requests.toString());
+        } finally {
+            green.applyHold.complete(null);
+        }
+    }
+
+    @Test
+    void aFlowContinuationFollowsItsMarkerBelowTheRelativePath() throws Exception {
+        assertTrue(modes.compareAndSet(modes.current().mode(), Mode.DRAINING_TO_GREEN, "test"));
+        send("GET", PREFIX + "/realms/r/login-actions/authenticate", null, null, "Cookie", "AUTH_SESSION_ID=a~sy-blue");
+        assertEquals(1, blue.requests.size(), "the marker names BLUE");
+        assertEquals(List.of(), green.requests);
+    }
+
+    @Test
+    void thePathReachesTheClusterUnchanged() throws Exception {
+        send("GET", PREFIX + "/realms/r/account", null);
+        assertEquals(List.of("GET " + PREFIX + "/realms/r/account"), blue.requests);
+    }
+
+    @Test
+    void anAbsoluteFormWriteIsRefusedWhileRecording() throws Exception {
+        long before = stats.refused().getOrDefault(StatusCode.STRUCTURAL_FREEZE, 0L);
+        assertEquals(409, RawRequest.send(publicUrl.getPort(), "POST", "http://localhost:" + publicUrl.getPort() + PREFIX + "/admin/realms/r/clients",
+                "application/json", "{}"));
+        assertEquals(before + 1, stats.refused().getOrDefault(StatusCode.STRUCTURAL_FREEZE, 0L), "a frozen rule refused it");
+        assertEquals(List.of(), blue.requests, "a refusal reaches no upstream");
+    }
+
+    private static String jwt(String payload) {
+        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return encoder.encodeToString("{\"alg\":\"none\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "."
+                + encoder.encodeToString(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".signature";
+    }
+
+    private HttpResponse<String> send(String method, String path, String body, String contentType, String... headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + publicUrl.getPort() + path))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        if (contentType != null) {
+            request.header("Content-Type", contentType);
+        }
+        for (int i = 0; i < headers.length; i += 2) {
+            request.header(headers[i], headers[i + 1]);
+        }
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> send(String method, String path, String body) throws Exception {

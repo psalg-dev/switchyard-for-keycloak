@@ -25,10 +25,14 @@ public final class FakeCluster {
     public volatile boolean acceptsCapture = true;
     /** The capture endpoint answers once this completes. */
     public volatile CompletableFuture<Void> hold = CompletableFuture.completedFuture(null);
+    /** With a prefix, the apply endpoint answers {@code 204} once this completes. */
+    public volatile CompletableFuture<Void> applyHold = CompletableFuture.completedFuture(null);
     public final List<CaptureState> posts = new CopyOnWriteArrayList<>();
     public final List<ResyncCall> resyncs = new CopyOnWriteArrayList<>();
     /** Method and target of every request but the capture endpoint's. */
     public final List<String> requests = new CopyOnWriteArrayList<>();
+    /** The body of the last request in {@link #requests}. */
+    public volatile String lastBody;
     public volatile Function<ResyncCall, CompletableFuture<ResyncAnswer>> resyncAnswer = call -> CompletableFuture.completedFuture(new ResyncAnswer(202, ""));
 
     /** A request to the resync endpoint of the extension (R-RSY-8). */
@@ -58,6 +62,7 @@ public final class FakeCluster {
                 // like Keycloak with a relative path, nothing answers outside the prefix
                 String path = prefix.isEmpty() ? request.path() : request.path().startsWith(prefix + "/") ? request.path().substring(prefix.length()) : "";
                 if (!path.equals("/realms/master/switchyard/capture")) {
+                    lastBody = body.toString();
                     requests.add(request.method().name() + " " + request.uri());
                 }
                 var resync = java.util.regex.Pattern.compile("/realms/([^/]+)/switchyard/resync").matcher(path);
@@ -75,7 +80,7 @@ public final class FakeCluster {
                     return;
                 }
                 if (!prefix.isEmpty() && request.method().name().equals("POST") && path.matches("/realms/[^/]+/switchyard/apply")) {
-                    request.response().setStatusCode(204).end();
+                    applyHold.thenRun(() -> request.response().setStatusCode(204).end());
                     return;
                 }
                 if (!path.equals("/realms/master/switchyard/capture")) {

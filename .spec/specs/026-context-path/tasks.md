@@ -23,7 +23,11 @@ The delivery to the prefixed apply endpoint and the extension's path outside the
 `FakeCluster` with a prefix answers nothing outside it, as Keycloak does, and `204` to the apply endpoint, so no batch stays queued for the next test.
 The hold reads the forms below the root, but under a prefix only the admin paths and cookies name keys until T-291 matches the token path below the root.
 The full verify on Windows without `SandboxIT` took 9:53, every test green.
-Next: T-291, the rules that match by pattern read the path below the root.
+T-291 is done: the routing by markers, the code's marker removal and the selection of token, logout and SAML requests for holds match the path below the root; the token request whose code loses its marker, the held token request and the flow continuation failed against the code before the task.
+The path that reaches the cluster unchanged and the absolute-form write passed before the task as well, as forwarding never changed the path and T-290 already guards the absolute form; they stay as guards against a regression.
+In the held token request, `FakeCluster` holds its answer to the apply endpoint, so the proxy's own delivery cannot end the hold before the test checks it.
+The full verify on Windows without `SandboxIT` took 9:42, every test green.
+Next: T-292, the end-to-end test on a relative path; Keycloak's `--http-relative-path` is a build option, so the images take it at `kc.sh build`, not as `KC_HTTP_RELATIVE_PATH` at the start, as the plan says.
 
 ## Tasks
 
@@ -39,7 +43,7 @@ Next: T-291, the rules that match by pattern read the path below the root.
   Prerequisites: T-289.
   Done when: each new case is shown failing once against the code before the task, reported and then reverted, no existing assertion changed, and the full verify is green.
 
-- [ ] **T-291 The rules that match by pattern read the path below the root.**
+- [x] **T-291 The rules that match by pattern read the path below the root.**
   `PublicRoutes` computes `root.strip` of the path once per request and gives it to `Routing`, `TOKEN_PATH`, `HOLD_FORM_PATH` and `LOGOUT_PATH` (`D-302`); `ContextPathTest` adds the token request whose `code` loses its marker while recording, the held token request during a drain, the flow continuation that follows its marker, the path that reaches the fake cluster unchanged (`R-PRX-111`) and the absolute-form write refused while recording.
   May go to a Sonnet sub-agent.
   Prerequisites: T-290, and the fix of the absolute-form request target on `main`.

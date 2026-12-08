@@ -166,8 +166,10 @@ public class PublicRoutes {
         streamBodyWithoutLength(request);
         ClusterName cookieMarker = stripCookieMarkers(request);
         List<String> cookies = request.headers().getAll("Cookie");
-        return readForm(request, modes.current().mode().draining()).compose(form -> {
-            String path = RequestTarget.path(request);
+        String rawPath = RequestTarget.path(request);
+        // the patterns match the path below Keycloak's relative path; the forwarded path stays as it is (D-302, R-PRX-111)
+        String path = root.strip(rawPath);
+        return readForm(request, path, modes.current().mode().draining()).compose(form -> {
             boolean samlResponse = Routing.isSamlEndpoint(path)
                     && (hasParameter(RequestTarget.query(request), SAML_RESPONSE) || hasParameter(form.body(), SAML_RESPONSE));
             CutoverRun.Admission admission = cutover.admit(
@@ -185,8 +187,8 @@ public class PublicRoutes {
                 return Future.succeededFuture();
             }
             Set<String> keys = new HashSet<>(RequestHold.cookieKeys(cookies));
-            keys.addAll(RequestHold.formKeys(form.body(), RequestHold.realmOf(root, path)));
-            keys.addAll(RequestHold.adminKeys(root, path));
+            keys.addAll(RequestHold.formKeys(form.body(), RequestHold.realmOf(root, rawPath)));
+            keys.addAll(RequestHold.adminKeys(root, rawPath));
             keys.addAll(RequestHold.bearerKeys(request.headers().get("Authorization")));
             if (LOGOUT_PATH.matcher(path).matches()) {
                 keys.addAll(RequestHold.parameterKeys(RequestTarget.query(request)));
@@ -240,10 +242,9 @@ public class PublicRoutes {
      * for the hold (R-PRX-20), and that of a request to the SAML endpoint, to route a {@code LogoutResponse} (D-182);
      * every other body streams untouched (R-PRX-16).
      */
-    private Future<Form> readForm(ProxyRequest request, boolean draining) {
+    private Future<Form> readForm(ProxyRequest request, String path, boolean draining) {
         String contentType = request.headers().get("Content-Type");
         String length = request.headers().get("Content-Length");
-        String path = RequestTarget.path(request);
         boolean token = TOKEN_PATH.matcher(path).matches();
         if (request.getMethod() != HttpMethod.POST || !(token || draining && (HOLD_FORM_PATH.matcher(path).matches() || Routing.isSamlEndpoint(path)))
                 || contentType == null || !contentType.regionMatches(true, 0, FORM, 0, FORM.length()) || request.getBody() == null) {
