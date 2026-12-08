@@ -86,6 +86,12 @@ class ForwardedParserTest {
     }
 
     @Test
+    void takesTheLastPrefixWhichTheTrustedProxyAppended() {
+        assertEquals(Optional.of(new Client("192.0.2.1", null, null, "auth")), ForwardedParser.xForwarded(List.of("192.0.2.1"), List.of(), List.of(),
+                List.of(), List.of(), List.of("/forged, /other", "/auth"), TRUSTED));
+    }
+
+    @Test
     void ignoresMalformedPortSslAndPrefix() {
         for (String port : new String[] {"0", "65536", "x", "-1", "8 0"}) {
             assertEquals(Optional.of(new Client("192.0.2.1", "http", "idp.example:81")), xForwarded("http", "idp.example:81", port, null, null), port);
