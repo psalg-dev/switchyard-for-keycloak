@@ -177,6 +177,7 @@ On the public port, [block the extension's endpoints](#block-the-extensions-endp
 An ingress that strips the context path in front of a Keycloak started with `--http-relative-path` is not supported.
 The proxy does not add the path back, so Keycloak serves none of the requests.
 An ingress that strips the path in front of a Keycloak at `/` works: leave the path out of the cluster URLs and out of `--http-relative-path`, and give Keycloak the public URL including the path as `--hostname`, from which it builds its URLs.
+Keycloak ignores `X-Forwarded-Prefix` when its `--hostname` is a full URL, and builds its URLs from the prefix only when you start it without `--hostname`.
 If the ingress sends `X-Forwarded-*` headers, set `switchyard.proxy-headers=xforwarded` and `--proxy-headers=xforwarded`, and list the ingress in [Trusted proxies](#trusted-proxies), as the proxy passes the client's address and the ingress's `X-Forwarded-Prefix` on only from a trusted proxy.
 
 ### Size the queue
@@ -466,7 +467,7 @@ Both fit within Kubernetes' default grace period of 30 seconds; set `QUARKUS_SHU
 The proxy sends each cluster the client's address, protocol and host in the headers of the type that `switchyard.proxy-headers` sets, and removes the forwarding headers of both types that it receives:
 
 - `forwarded`, the default: one `Forwarded` header with `for`, `proto` and `host`.
-- `xforwarded`: `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, and `X-Forwarded-Prefix` when a trusted proxy sent one, so a load balancer that strips a path prefix keeps working.
+- `xforwarded`: `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, and `X-Forwarded-Prefix` when a trusted proxy sent one, from which Keycloak builds its URLs when it runs without `--hostname` behind a load balancer that strips a path prefix.
 
 The same option sets the type that the proxy reads from a trusted proxy; it must match Keycloak's `--proxy-headers`, see [Start Keycloak with the extension](#start-keycloak-with-the-extension).
 By default, the client is the peer of the connection.

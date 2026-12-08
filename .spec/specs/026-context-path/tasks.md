@@ -43,10 +43,8 @@ No limitation is added: an ingress that strips the path in front of a Keycloak w
 `dev/ci.sh docs lint` was replaced, as for T-293, by markdownlint-cli2, lychee offline with fragments from its container image and `CheckIds.java`.
 The plain `./mvnw -B verify` at the end of the feature took 5:57 on Windows, within the budget, with every test green, `SandboxIT` among them, and without `ContextPathIT`, which the default build excludes.
 Next: the maintainer's acceptance.
-Open questions for the maintainer, as the implementation differs from the accepted documents:
-the plan's `KC_HTTP_RELATIVE_PATH` at the start, where `--http-relative-path` is a build option (T-292); the plan's `@ApplicationScoped` producer with a `StartupEvent` observer, where ArC needs a `@Singleton @Startup` producer for a record (T-289); the spec's and the plan's stripping ingress that already works with `X-Forwarded-Prefix`, where Keycloak with a full `--hostname` ignores the prefix and the guide asks for the path in `--hostname` (T-293); and the plan's 40 seconds for the environment, measured at 61 (T-292).
-`R-PRX-112` asks for printed paths below the relative path, while the `DEBUG` line of each refusal (`R-LOG-8`) prints the request's path as it came, with the relative path, so that a user's report matches it; the maintainer decides whether `R-PRX-112` exempts that line.
-`R-PRX-62` and `A-71` say the proxy and Quarkus take the first value of `X-Forwarded-Prefix`, while `ForwardedParser` takes the last; this predates 026.
+The maintainer settled the open questions: the plan now builds the images with `--http-relative-path` and has a `@Singleton @Startup` producer, the spec and the guides say that Keycloak builds its URLs from the path of a full `--hostname` and ignores `X-Forwarded-Prefix` then, `D-305` and `R-TST-21` give the environment's start as 60 to 90 seconds, and `R-PRX-112` exempts the `DEBUG` line of each refusal.
+Open question for the maintainer, older than 026: `R-PRX-62` says the proxy sends the first value of `X-Forwarded-Prefix`, and `A-71` that Quarkus takes the first value of each `X-Forwarded-*` header, as Quarkus 3.40.1.2 does, while `ForwardedParser` takes the last value of `-Proto`, `-Host`, `-Port`, `-Ssl` and `-Prefix`, the one the trusted proxy appended.
 
 ## Tasks
 
