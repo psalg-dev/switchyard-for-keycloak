@@ -3,6 +3,7 @@ package org.keycloak.switchyard.spi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,6 +107,8 @@ class SwitchyardConfigTest {
                 "kc.spi-events-listener--switchyard--dispatch-timout",
                 "kc.spi-events-listener-switchyard-ingestion-url",
                 "kc.spi-events-listener--switchyard--default-capture-state",
+                "kc.spi-events-listener--switchyard--peer-url",
+                "kc.spi-events-listener--switchyard--direct-apply-window",
                 "kc.spi-events-listener-switchyard-cluster",
                 "kc.spi-events-listener--other--secret"));
         assertEquals(List.of(
@@ -129,9 +132,34 @@ class SwitchyardConfigTest {
         assertEquals(ClusterName.GREEN, config.cluster());
         assertEquals(Duration.ofMillis(300), config.dispatchTimeout());
         assertEquals(100, config.resyncMaxEntries());
+        assertEquals(Duration.ofSeconds(5), config.outboxSendTimeout());
+        assertEquals(Duration.ofHours(1), config.outboxMaxRetryTime());
+        assertNull(config.peerUrl());
+        assertEquals(Duration.ofSeconds(5), config.directApplyWindow());
         assertEquals(ItemCipher.keyId(config.encryptionKey()), new ItemCipher(config.encryptionKey()).keyId());
         assertFalse(config.toString().contains(KEY), "the key is not in the configuration's text");
         assertTrue(lines.isEmpty(), "no log line: " + lines);
+    }
+
+    @Test
+    void outboxOptionsTakeMinutesAndHoursAndArePositive() {
+        SwitchyardConfig config = SwitchyardConfig.read(options("outbox-send-timeout", "2s", "outbox-max-retry-time", "90m")::get).orElseThrow();
+        assertEquals(Duration.ofSeconds(2), config.outboxSendTimeout());
+        assertEquals(Duration.ofMinutes(90), config.outboxMaxRetryTime());
+        assertEquals(Duration.ofHours(2), SwitchyardConfig.read(options("outbox-max-retry-time", "2h")::get).orElseThrow().outboxMaxRetryTime());
+        assertThrows(IllegalArgumentException.class, () -> SwitchyardConfig.read(options("outbox-send-timeout", "0s")::get));
+    }
+
+    @Test
+    void peerUrlIsAnOptionalBaseAndDirectApplyWindowIsPositive() {
+        SwitchyardConfig config = SwitchyardConfig.read(options("peer-url", "https://keycloak-green:8443", "direct-apply-window", "2s")::get).orElseThrow();
+
+        assertEquals(URI.create("https://keycloak-green:8443"), config.peerUrl());
+        assertEquals(Duration.ofSeconds(2), config.directApplyWindow());
+        assertEquals(Duration.ofSeconds(5), SwitchyardConfig.read(options("peer-url", "https://keycloak-green:8443")::get).orElseThrow().directApplyWindow());
+        assertThrows(IllegalArgumentException.class, () -> SwitchyardConfig.read(options("peer-url", "https://keycloak-green:8443/realms/master")::get));
+        assertThrows(IllegalArgumentException.class, () -> SwitchyardConfig.read(options("peer-url", "ftp://keycloak-green:21")::get));
+        assertThrows(IllegalArgumentException.class, () -> SwitchyardConfig.read(options("direct-apply-window", "0s")::get));
     }
 
     @Test

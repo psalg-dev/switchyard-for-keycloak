@@ -21,9 +21,11 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.DeliveryOutcome;
+import org.keycloak.switchyard.common.DirectSendCounts;
 import org.keycloak.switchyard.common.NodeReport;
 import org.keycloak.switchyard.common.SessionLogout;
 import org.keycloak.switchyard.common.SwitchyardBatch;
@@ -269,6 +271,50 @@ class StatusPageTest {
         assertTrue(body.contains("<td><strong class=\"Problem\">Problem</strong>: not ready; the status JSON and the proxy&#39;s log name the cause</td>"),
                 "BLUE serves and does not answer: " + body);
         assertTrue(body.contains("<p>Overall: <strong class=\"Problem\">Problem</strong></p>"), body);
+    }
+
+    private void greenNode(String node, CaptureRoute route, boolean configured, Boolean reachable, DirectSendCounts direct) {
+        var report = new NodeReport(ClusterName.GREEN, node, CaptureState.SLEEPING, route, configured, reachable, null, 3_600_000L, null, null, List.of(),
+                new NodeReport.Facts(proxyVersion, "26.6.4", "key", 300L, Map.of(), List.of()), 1);
+        nodeReports.put(direct == null ? report : report.withDirectSends(direct));
+    }
+
+    // R-STA-30, R-STA-31, R-STA-34, R-STA-32
+    @Test
+    void pageShowsTheRoutePeersOutboxesAndDirectTotalsWithoutNodesOrUrlsAndWithOrWithoutTheSecret() throws Exception {
+        var incarnation = UUID.randomUUID();
+        var ack = DirectSendCounts.Origin.LIVE;
+        greenNode("secret-green-a", CaptureRoute.DIRECT, true, true, new DirectSendCounts(incarnation, 1,
+                List.of(new DirectSendCounts.Count(ack, DirectSendCounts.Outcome.ACKNOWLEDGED, 2))));
+        greenNode("secret-green-a", CaptureRoute.DIRECT, true, true, new DirectSendCounts(incarnation, 2,
+                List.of(new DirectSendCounts.Count(ack, DirectSendCounts.Outcome.ACKNOWLEDGED, 7))));
+        greenNode("secret-green-b", CaptureRoute.PROXY, false, null, null);
+        for (String authorization : new String[] {null, SECRET}) {
+            String body = get("/", authorization).body();
+            assertTrue(body.contains("Chosen route: <strong>proxy</strong>"), body);
+            String route = row(body, "<th>Route of its nodes</th>", "GREEN");
+            assertTrue(route.contains("<td>mixed: 1 direct, 1 proxy</td><td>mixed: 1 yes, 1 not configured</td>"), route);
+            assertTrue(route.contains("<td>unavailable</td><td>unavailable</td><td>unavailable</td>"), "GREEN has not reported counts: " + route);
+            assertTrue(row(body, "<th>Origin</th>", "GREEN").startsWith("<tr><td>GREEN</td><td>live</td><td>5</td><td>0</td><td>0</td><td>0</td><td>incomplete: a node does not count direct attempts</td>"),
+                    row(body, "<th>Origin</th>", "GREEN"));
+            assertTrue(body.contains("start again at zero when the proxy restarts"), body);
+            for (String forbidden : new String[] {"secret-green", incarnation.toString(), "26.6.4"}) {
+                assertFalse(body.contains(forbidden), forbidden);
+            }
+        }
+    }
+
+    // R-STA-8, R-STA-15: the page and the JSON give each cluster one verdict
+    @Test
+    void thePageVerdictOfEachClusterIsTheStatusJsonVerdict() throws Exception {
+        String body = get("/").body();
+        var json = get("/q/switchyard/status", SECRET).body();
+        for (String cluster : new String[] {"BLUE", "GREEN"}) {
+            String verdict = row(body, "<th>Verdict</th>", cluster);
+            String level = verdict.replaceAll("(?s).*<strong class=\"(\\w+)\">.*", "$1").toUpperCase(Locale.ROOT);
+            int at = json.indexOf("\"" + cluster + "\":{");
+            assertTrue(json.indexOf("\"verdict\":\"" + level + "\"", at) > at, cluster + " " + level + " " + verdict);
+        }
     }
 
     @Test

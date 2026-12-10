@@ -54,13 +54,15 @@ Neither module duplicates its contracts.
 - During `onEvent`, the SPI only records which entities to capture.
 - The SPI reads all model data (`UserModel`, credentials, role mappings, `UserSessionModel`, client sessions) only after the Keycloak transaction that triggered the capture has committed, from the `commit()` of a transaction registered with `enlistAfterCompletion` (`CA-8`).
 - It reads them in a new transaction that writes nothing, so it never ships uncommitted data.
-  That transaction first locks the stored rows of the batch's users in ID order and then those of its sessions, reads the snapshots, sends the batch to the proxy, and ends only after the dispatch has completed, failed or timed out.
-  So for one user or session, on any node of a cluster, snapshot order and `seqId` order are the same: a capture that waits for the lock reads its snapshot only after the earlier batch's dispatch has ended.
+  That transaction first locks the stored rows of the batch's users in ID order and then those of its sessions, reads the snapshots, sends the batch to the destination of the route, the proxy or, with the direct route, the other cluster (`C-4`), and ends only after the dispatch has completed, failed or timed out.
+  So for one user or session, on any node of a cluster, snapshot order and send order are the same: a capture that waits for the lock reads its snapshot only after the earlier batch's dispatch has ended.
+- On Keycloak 26.7 and later, that transaction writes an outbox entry for each entity of the batch, instead of sending it, when its send fails, times out or is rejected, when its lock is not taken, or when an entity of the batch, or the user of a session of it, has a pending entry; the entry is committed before the lock is released, and the outbox relay sends the entity's current state later under the same lock (`CA-26`).
+  The Keycloak transaction that changed the entity stays untouched.
 - Stored events and single-use records are values captured at the write, not read after the commit; a stored event is immutable once Keycloak writes it (`CA-17`).
 - A batch whose users and sessions have no stored row, or that holds only single-use records, revoked tokens and stored events, is sent without the lock.
 - The lock does not wait.
   The SPI retries it with backoff until the dispatch timeout has passed since the commit, so it never blocks on another node's lock and cannot deadlock.
-  When the time is up, the SPI proceeds fail-open (`C-5`): it reads and sends the batch without the lock, marks it unguarded, logs a `WARN` and counts it.
+  When the time is up, the SPI proceeds fail-open (`C-5`): on Keycloak 26.7 and later it writes outbox entries (`CA-26`); on Keycloak 26.6 it reads and sends the batch without the lock, marks it unguarded, logs a `WARN` and counts it.
 - If the Keycloak transaction rolls back, the SPI discards the batch and sends nothing, except single-use writes that Keycloak applies at once and the rollback leaves in place, which it sends on their own (`CA-11`).
 
 ## C-4 Ordering and causality
@@ -68,6 +70,7 @@ Neither module duplicates its contracts.
 - Keycloak nodes never generate sequence IDs.
   `switchyard-proxy` is the only sequencer.
   It assigns a strictly increasing `seqId` to each accepted batch.
+- With the direct route, which the operator chooses, the SPI sends its batches to the other cluster without a `seqId`, and the race guard's lock (`C-3`), the outbox and the apply's fence keep each entity's order; the proxy stays the only sequencer for the proxy route and the drain, which always goes through the proxy (`CA-27`).
 - One committed Keycloak transaction produces at most one batch per realm, sent as one HTTP request with one JSON array of items.
 - A batch keeps causal order: a user's `USER_UPSERT` comes before any `SESSION_SYNC` that references that user.
 - Within one batch, repeated triggers for the same entity collapse into a single item that holds the latest state, at the position of its first occurrence.
@@ -78,8 +81,8 @@ Neither module duplicates its contracts.
 ## C-5 Fail-safe on the request path
 
 - Problems in Switchyard (proxy unreachable, timeout, rejected batch, serialization error) never fail end-user requests on the source cluster, and never delay them by more than the wait for the race guard's lock plus the dispatch timeout, each bounded by the dispatch timeout (`CA-12`).
-- A batch that cannot be dispatched is logged at `WARN`, with enough identifiers to reconcile it later, and counted.
-  The SPI does not retry it on the request path.
+- A batch that cannot be dispatched leaves outbox entries on Keycloak 26.7 and later, which the outbox relay sends in the background (`C-3`); on Keycloak 26.6, or when an entry cannot be written, it is logged at `WARN`, with enough identifiers to reconcile it later, and counted (`CA-26`).
+  The SPI does not retry it on the request path, and never sends a failed direct send to the proxy instead.
 - The proxy never fails over to the other cluster on its own.
   Only the operator decides which cluster serves traffic, through the cutover state machine.
 
@@ -129,6 +132,7 @@ Neither module duplicates its contracts.
   So while both clusters serve traffic, a change is applied on the peer before the source cluster answers the client.
   If the forward timeout expires, the batch stays queued and the proxy answers anyway.
 - Outside a cutover, the proxy answers the SPI once it has queued the batch and delivers it in the background (`CA-22`).
+- With the direct route, batches go from one cluster to the other without the proxy's queue, and each entity's order comes from the race guard, the outbox and the apply's fence (`C-4`); before the drain routes any user, every node sends to the proxy again and both outboxes are empty, so the rules above hold for the whole drain (`CA-27`).
 
 ## C-9 Bidirectional symmetry
 
@@ -156,7 +160,7 @@ Neither module duplicates its contracts.
 - The public listener only reverse-proxies Keycloak traffic.
   It never exposes Switchyard control functions, and it refuses to forward requests to the SPI's inbound apply endpoint.
 - Event ingestion, status and cutover live only on the proxy's management interface.
-- All machine-to-machine calls (SPI → proxy, proxy → SPI) and all management calls are authenticated with a shared secret.
+- All machine-to-machine calls (SPI → proxy, proxy → SPI and, with the direct route, SPI → the other cluster's apply endpoint and capture report) and all management calls are authenticated with a shared secret (`CA-27`).
   The secret is compared in constant time.
 - Neither component ships a default secret or encryption key.
   The proxy refuses to start without a configured secret.
@@ -197,14 +201,15 @@ Switchyard assumes the following during a migration window, and its documentatio
 - The user-managed access (UMA) writes of users and resource servers are frozen: the resources that users own, the permission tickets with which they share them, and the user-managed policies (`D-185`).
 - While Switchyard records, the proxy enforces the freeze on structural edits and on UMA for the traffic through it; the documentation still requires it for traffic that bypasses the proxy and for writes that the operator's rules open (`CA-23`).
 - All traffic to the clusters goes through the proxy: front channel, back channel (token, introspection, userinfo, logout and other client-to-server calls), admin REST and the admin console.
+  Only the direct route's calls from one cluster's nodes to the other cluster's apply endpoint and capture report bypass it (`CA-27`).
   Tests and the developer sandbox may reach a cluster directly to observe it.
 - Each cluster's URL, which the proxy calls, is a load balancer that routes only to ready nodes (`CA-21`).
 - The proxy's management interface and the Keycloak instances are reachable only on the internal network.
-- The calls between the components use TLS: the SPI's ingestion calls, the proxy's apply and readiness calls, and the operator's calls to the management interface (`CA-7`).
+- The calls between the components use TLS: the SPI's ingestion calls, the proxy's apply and readiness calls, the direct route's calls between the clusters, and the operator's calls to the management interface (`CA-7`).
   Batches carry credential material, and OTP secrets travel in the form Keycloak stores them, which is not hashed.
   Tests and the developer sandbox may use plain HTTP.
 - `BLUE` and `GREEN` never form one Keycloak cluster.
-  Network policies block the cluster traffic between them, and, as defence in depth, the clone drops `BLUE`'s JGroups discovery rows and certificate before `GREEN` starts.
+  Network policies block the cluster traffic between them, and allow at most the direct route's HTTPS calls to each other's URL, and, as defence in depth, the clone drops `BLUE`'s JGroups discovery rows and certificate before `GREEN` starts.
 
 Refresh token rotation (`Revoke Refresh Token`) is not a precondition: Switchyard copies its state with the session, so it behaves as on a single cluster (`CA-13`).
 

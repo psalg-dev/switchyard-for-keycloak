@@ -20,6 +20,10 @@ public enum StatusCode {
     CAPTURE_DIFFERS(Kind.STATE),
     /** Batches are queued for the cluster. */
     PENDING_BATCHES(Kind.STATE),
+    /** The cluster's outbox has entries that wait to be sent (R-STA-8). */
+    OUTBOX_PENDING(Kind.STATE),
+    /** The cluster's outbox has dead letters, entries that failed for good (R-STA-8). */
+    OUTBOX_DEAD_LETTERS(Kind.STATE),
     /** A node of the cluster does not report the desired capture state, or has not reported. */
     NODES_DIFFER(Kind.STATE),
     /** The nodes of a cache cluster of the cluster report different views. */
@@ -47,12 +51,24 @@ public enum StatusCode {
     BACKLOG_TOO_OLD(Kind.REFUSAL),
     /** A target has spilled batches, parked keys or a resync of them in progress, so a switch would lose or reorder changes. */
     BACKLOG_SPILLED(Kind.REFUSAL),
+    /** The outbox of a cluster has an entry, a dead letter included, which a cutover and the closing step of a drain wait for (R-PRX-112). */
+    OUTBOX_NOT_EMPTY(Kind.REFUSAL),
+    /** A cluster's capture record or one of its nodes does not use the proxy route, which a cutover needs (R-PRX-111). */
+    ROUTE_NOT_PROXY(Kind.REFUSAL),
     /** The entry step of another cutover request is running. */
     ENTRY_STEP_RUNNING(Kind.REFUSAL),
     /** Another request changed the mode first. */
     MODE_CHANGED_CONCURRENTLY(Kind.REFUSAL),
     /** The capture state cannot change while draining. */
     CAPTURE_CHANGE_WHILE_DRAINING(Kind.REFUSAL),
+    /** The direct route needs both clusters ready and every node reaching the other cluster (R-PRX-110). */
+    ROUTE_NOT_READY(Kind.REFUSAL),
+    /** A queue still holds a batch when the bound of the switch to the direct route ended, so the route stays proxy (R-PRX-114). */
+    QUEUE_NOT_EMPTY(Kind.REFUSAL),
+    /** A live node does not report the route direct when the bound of the switch ended, so the route stays proxy (R-PRX-114). */
+    ROUTE_NOT_CONFIRMED(Kind.REFUSAL),
+    /** A choice of the route direct waits for the queues and the nodes, so another choice of the route and a cutover wait (R-PRX-114). */
+    ROUTE_CHANGE_RUNNING(Kind.REFUSAL),
     /** A queue cannot be purged while draining. */
     PURGE_WHILE_DRAINING(Kind.REFUSAL),
     /** The queue of the cluster that the mode routes to cannot be purged. */
@@ -109,6 +125,8 @@ public enum StatusCode {
     CUSTOM_ENDPOINT(Kind.CHECK),
     /** A realm has an SSF stream that delivers by poll. */
     SSF_POLL_STREAM(Kind.CHECK),
+    /** Whether a cluster writes outbox entries (Keycloak 26.7 and later) or only logs a change it cannot send; informational. */
+    OUTBOX(Kind.CHECK),
     /** The spill directory's free space plus its spill files is below the queue's maximum. */
     SPILL_SPACE_LOW(Kind.CHECK),
     /** A node loads a provider of a wrapped SPI that Keycloak and Switchyard do not ship. */

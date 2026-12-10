@@ -3,7 +3,7 @@
 Status: living; second pilot of the living specs (`D-278`).
 
 This is the current contract of what operators can measure and trace in Switchyard: the metrics of the extension and the proxy, their dashboard and example alerts, and the traces of a batch.
-It collects the requirements of [004](../specs/004-operating/spec.md) (tracing), [011](../specs/011-metrics/spec.md) (metrics), [018](../specs/018-queue-spill/spec.md) (the spill's metrics and trace) and [019](../specs/019-queue-complexity/spec.md) (the hold's span), as they hold now.
+It collects the requirements of [004](../specs/004-operating/spec.md) (tracing), [011](../specs/011-metrics/spec.md) (metrics), [018](../specs/018-queue-spill/spec.md) (the spill's metrics and trace) [019](../specs/019-queue-complexity/spec.md) (the hold's span) and [026](../specs/026-durable-replication/spec.md) (the outbox's metrics and trace, and the direct sends), as they hold now.
 The 011 spec is frozen history; the other three keep requirements of other capabilities and stay as they are, with a note that names what moved.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-TRC-8`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -54,8 +54,13 @@ Out of scope:
   Why: the extension's meters live in one holder created once at start, a no-op when Keycloak has no registry, with fields per tag value (`D-215`); the capture code reaches it as it reaches the capture state.
   Rejected: `Metrics.counter(name, tags)` at each event, which looks up the meter on every call; checking the registry on every event.
   Revisit: when Keycloak gives providers a registry of their own.
-- **R-SPI-12** (restated, 011) IF the dispatch fails, times out or is rejected, THEN THE SPI SHALL let the end-user request complete normally, log one `WARN` line with batch ID, realm and item identifiers (no credential material), and count it in the counter of `R-MET-6` (`C-5`).
+- **R-SPI-12** (restated, 011 and 026) IF the dispatch fails, times out or is rejected, THEN THE SPI SHALL let the end-user request complete normally and count it in the counter of `R-MET-6` (`C-5`); it SHALL write outbox entries for it (`R-SPI-72`), and log one `WARN` line with batch ID, realm and item identifiers (no credential material) and the resync body only on Keycloak 26.6 or when the outbox entry cannot be written (`R-SPI-84`).
   The requirement belongs to the capture capability; this line records its link to the metric.
+- **R-MET-27** THE extension SHALL publish the number of pending entries and dead letters of its cluster and the age of the oldest, read from the database and labelled as cluster-wide so that the nodes' values are not summed, and counters of entries written, sent, dead-lettered and removed by an administrator.
+- **R-MET-29** THE extension SHALL report the age of the oldest pending outbox entry of its cluster as a cluster-wide gauge, separately from the age of the oldest entry of either status (`R-MET-27`).
+  THE gauge SHALL be zero when there is no pending entry, before the first count and on Keycloak 26.6.
+- **R-MET-32** THE extension SHALL expose the direct batch send attempts of `R-SPI-95` as per-node counters with origin and outcome tags.
+  THE Grafana dashboard SHALL show their rates per source cluster, summing the rates across nodes, and SHALL distinguish acknowledgements, refusals, timeouts and other failures.
 
 ### Proxy
 
@@ -118,6 +123,16 @@ Out of scope:
 - **R-MET-26** THE rules file of `R-MET-22` SHALL page on a lost batch, on a failed resync and on a lost key, and warn on items of a cluster behind its spill, which point to a workflow or a client calling that cluster directly, and on a forwarded `USER_DELETE` among them, and warn when the maximum write time shows a disk that stalls; the alert on a queue near its limit already covers a target that cannot spill, as its limit in force is `switchyard.queue.memory-size` (`R-MET-10`).
   The limit in force is `switchyard.queue.max-size` for the unserved cluster while the spill is on; and `switchyard.queue.memory-size` for the serving cluster, for both targets while draining, as neither spills then, and for both when the spill is off (`R-PRX-75`).
   Why: a bound of `switchyard.queue.max-size` in memory would let the default `2G` reach the heap; the serving cluster's queue rejects batches at the former `64M`, as it does today.
+- **R-MET-28** THE Grafana dashboard SHALL show the pending outbox entries and dead letters for each cluster, separately, using the maximum of the cluster-wide gauges reported by its nodes, not their sum.
+  IF no gauge is available for a cluster, THEN THE dashboard SHALL show no data rather than zero.
+  THE dashboard SHALL explain that the maximum can lag changes and that a zero also appears before a node's first count and on Keycloak 26.6, which has no outbox.
+  Why: nodes count the same outbox at different times, and a maximum does not hide a reported dead letter in a fractional average (user input).
+- **R-MET-30** THE Grafana dashboard SHALL show for each cluster the age of its oldest outbox entry, pending or dead letter, and the rates of entries written, sent, dead-lettered and removed, summing the per-node counter rates for each cluster.
+  THE dashboard SHALL use the maximum of the cluster-wide age gauges across nodes and SHALL show no data, not zero, when a gauge or counter is unavailable.
+  THE dashboard SHALL identify its proxy queue and proxy replication-lag panels as measurements of replication through the proxy, not of the direct route.
+- **R-MET-31** THE example alert rules SHALL warn when a cluster's oldest pending outbox entry is older than 60 seconds for 5 minutes, and SHALL alert when a cluster has a dead letter.
+  THE rules SHALL use the maximum of each cluster-wide gauge across its nodes, and SHALL NOT turn a missing gauge into zero.
+  The thresholds are starting points for the operator to tune, as for the other example alerts (`R-MET-22`).
 
 ### Tracing
 
@@ -132,6 +147,8 @@ Out of scope:
   Rejected: a link from a trace of its own, which splits the path in two; the root context, which lost it.
 - **R-TRC-8** WHILE the proxy's tracing is enabled, WHEN the proxy holds a public request, THE proxy SHALL record the hold as a child span `switchyard hold` of the request's server span, from the start of the hold to its release, with the target, the number of ordering keys and the outcome `released`, `timeout` or `overflow` as attributes, so a trace shows where a request waited and how the wait ended.
   A hold that ends in `timeout` or `overflow` SHALL set the span's status to `ERROR` with the outcome as its description, while the request goes on to the cluster; OpenTelemetry knows no warning status, and only `ERROR` makes the trace stand out in a search (user input).
+- **R-TRC-9** WHEN the extension writes an outbox entry, THE entry SHALL record the trace context of the request, and THE outbox relay's send span SHALL link to the traces of the entries it sends, up to a cap.
+  Why: a change that reaches the other cluster late stays connected to the request that caused it.
 
 ### Around the metrics: sandbox, tests and documentation
 
@@ -194,6 +211,9 @@ Those that do are under their requirement.
 | `R-DOC-45` … `R-DOC-50` | review, markdownlint, lychee, `CheckIds` |
 | `R-TRC-1` … `R-TRC-6` | `TracingIT` (a login's trace from Jaeger) |
 | `R-MET-23` … `R-MET-26`, `R-TRC-7`, `R-TRC-8` | see the verification of [018](../specs/018-queue-spill/plan.md) and [019](../specs/019-queue-complexity/plan.md) |
+| `R-MET-27`, `R-MET-29` | `SwitchyardMetricsTest`, `JpaOutboxTest`, `MetricsIT` |
+| `R-MET-28`, `R-MET-30` … `R-MET-32` | `MetricsIT`, the Prometheus rule and query fixtures |
+| `R-TRC-9` | `OutboxIT` |
 
 ## History
 
@@ -201,3 +221,4 @@ Those that do are under their requirement.
 - [011](../specs/011-metrics/spec.md), [plan](../specs/011-metrics/plan.md) and [tasks](../specs/011-metrics/tasks.md) added the metrics, the dashboard and the alerts (`R-MET-1` to `R-MET-22`), with `D-125`, `D-209` and `D-215` to `D-220`; the 011 spec is frozen.
 - [018](../specs/018-queue-spill/spec.md) added the spill's metrics, panels and alerts (`R-MET-23` to `R-MET-26`) and the spill's trace (`R-TRC-7`, `D-232`), and restated `R-MET-10`.
 - [019](../specs/019-queue-complexity/spec.md) replaced the hold's attributes with the hold's span (`R-TRC-8`, replacing `R-TRC-5`) and restated `R-MET-11` (`D-263`).
+- [026](../specs/026-durable-replication/spec.md) added the outbox's metrics, dashboard row and alerts, the direct sends' counters and the outbox's span links (`R-MET-27` to `R-MET-32`, `R-TRC-9`), and restated `R-SPI-12`.

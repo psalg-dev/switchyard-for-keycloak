@@ -7,7 +7,7 @@
 
     <groupId>org.keycloak.switchyard</groupId>
     <artifactId>switchyard-parent</artifactId>
-    <version>999.0.0-SNAPSHOT</version>
+    <version>0.4.0</version>
     <packaging>pom</packaging>
 
     <name>Switchyard for Keycloak - zero-downtime upgrades</name>
@@ -54,6 +54,8 @@
         <jsoup.version>1.24.1</jsoup.version>
         <awaitility.version>4.3.0</awaitility.version>
         <archunit.version>1.5.1</archunit.version>
+        <!-- the database of JpaOutboxTest -->
+        <h2.version>2.4.240</h2.version>
         <!-- needs the exports in .mvn/jvm.config to run inside Maven's JVM -->
         <errorprone.version>2.53.0</errorprone.version>
         <slf4j.version>2.0.17</slf4j.version>
@@ -138,6 +140,11 @@
                 <artifactId>archunit</artifactId>
                 <version>${archunit.version}</version>
                 <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.h2database</groupId>
+                <artifactId>h2</artifactId>
+                <version>${h2.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.keycloak.switchyard</groupId>

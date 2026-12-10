@@ -7,6 +7,9 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +27,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.keycloak.switchyard.common.CaptureReport;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.ClusterVersions;
@@ -33,6 +37,7 @@ import org.keycloak.switchyard.proxy.common.RateLimitedLog;
 import org.keycloak.switchyard.proxy.common.ReadinessMonitor;
 import org.keycloak.switchyard.proxy.common.SwitchyardConfig;
 import org.keycloak.switchyard.proxy.freeze.OperatorRules;
+import org.keycloak.switchyard.proxy.routing.CutoverRun;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
 /**
@@ -59,6 +64,8 @@ public class CaptureMonitor {
         boolean pushed;
         // whether the first read has answered or failed and the adoption it led to has run
         volatile boolean firstReportDone;
+        // the last queued exchange, so a write never overlaps an older one and the newest write is the one that stays
+        Future<Void> tail = Future.succeededFuture();
     }
 
     private final Vertx vertx;
@@ -75,6 +82,12 @@ public class CaptureMonitor {
 
     @Inject
     OperatorRules operatorRules;
+
+    @Inject
+    CutoverRun cutoverRun;
+
+    @Inject
+    NodeReports nodeReports;
 
     @Inject
     public CaptureMonitor(Vertx vertx, SwitchyardConfig config, StateStore states, ReadinessMonitor readiness, ObjectMapper mapper,
@@ -95,6 +108,13 @@ public class CaptureMonitor {
 
     @PostConstruct
     public void start() {
+        if (cutoverRun != null) {
+            cutoverRun.observeCaptureRefresh(this::refreshReportsForCutover);
+            cutoverRun.observeCapturePush(this::pushAll);
+            if (nodeReports != null) {
+                cutoverRun.observeRouteReports(route -> RouteHandover.unmet(route, true, this::observed, nodeReports::reports).routes());
+            }
+        }
         for (ClusterName name : insecureClusters(config)) {
             LOG.warnf(
                     "The URL of cluster %s (switchyard.clusters.%s.url) uses http, so the shared secret crosses the network in clear text; use https outside a test environment",
@@ -119,6 +139,20 @@ public class CaptureMonitor {
 
     public ObservedCapture observed(ClusterName cluster) {
         return clusters.get(cluster).observed;
+    }
+
+    /** Reads both capture reports within the readiness timeout, retaining the last observations when a call fails. */
+    public void refreshReportsForCutover() {
+        try {
+            Future.all(Arrays.stream(ClusterName.values()).map(name -> exchange(name, null)).toList())
+                    .toCompletionStage().toCompletableFuture()
+                    .get(config.readiness().timeout().toMillis() + 1000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warnf("Interrupted while refreshing capture reports for a cutover; using the last observed reports");
+        } catch (ExecutionException | TimeoutException e) {
+            LOG.warnf("Cannot refresh capture reports for a cutover; using the last observed reports: %s", e.toString());
+        }
     }
 
     /**
@@ -188,23 +222,43 @@ public class CaptureMonitor {
         }
     }
 
+    private CaptureRoute routeInUse() {
+        StateStore.State state = states.current();
+        return cutoverRun == null ? state.route() : cutoverRun.routeInUse(state);
+    }
+
     private boolean due(ClusterName name, CaptureState desired) {
         Cluster cluster = clusters.get(name);
         ObservedCapture observed = cluster.observed;
-        boolean differs = !observed.reachable() || observed.report() == null || observed.report().record().state() != desired;
+        boolean differs = !observed.reachable() || observed.report() == null || observed.report().record().state() != desired
+                || desired == CaptureState.RECORDING && observed.report().record().route() != routeInUse();
         synchronized (cluster) {
             return differs && (!cluster.backingOff || System.nanoTime() - cluster.nextPushAt >= 0);
         }
     }
 
-    /** Reads the report, or posts {@code push} and reads the report from the answer; completes without failing. */
+    /**
+     * Reads the report, or posts {@code push} and reads the report from the answer; completes without failing.
+     * The exchanges with one cluster run one after the other, and each takes the route in use when it starts, so an older write that
+     * is on its way cannot apply the chosen route after the handover wrote {@code proxy} (R-PRX-111).
+     */
     private Future<Void> exchange(ClusterName name, CaptureState push) {
+        Cluster cluster = clusters.get(name);
+        synchronized (cluster) {
+            Future<Void> queued = cluster.tail.transform(previous -> send(name, push));
+            cluster.tail = queued;
+            return queued;
+        }
+    }
+
+    private Future<Void> send(ClusterName name, CaptureState push) {
         Cluster cluster = clusters.get(name);
         String url = config.clusters().of(name).url().toString().replaceAll("/+$", "") + PATH;
         HttpRequest<Buffer> request = push == null ? client.getAbs(url) : client.postAbs(url);
         request.putHeader("Authorization", "Bearer " + config.secret()).timeout(config.readiness().timeout().toMillis());
         Future<io.vertx.ext.web.client.HttpResponse<Buffer>> response = push == null ? request.send()
-                : request.putHeader("Content-Type", "application/json").sendBuffer(Buffer.buffer("{\"state\":\"" + push + "\"}"));
+                : request.putHeader("Content-Type", "application/json")
+                        .sendBuffer(Buffer.buffer("{\"state\":\"" + push + "\",\"route\":\"" + routeInUse().wireValue() + "\"}"));
         return response.transform(result -> {
             CaptureReport report = null;
             String error = null;

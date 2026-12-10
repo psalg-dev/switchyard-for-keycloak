@@ -54,7 +54,7 @@ class MultiNodeIT {
     static void start() {
         environment = SwitchyardEnvironment.startWithProxy();
         first = environment.blueNode();
-        second = environment.startSecondBlueNode();
+        second = environment.startSecondBlueNode(Map.of("KC_SPI_EVENTS_LISTENER__SWITCHYARD__CAPTURE_REFRESH_INTERVAL", "60s"));
         Await.until(TIMEOUT, "both BLUE nodes form one cluster", () -> TWO_MEMBERS.matcher(second.logs()).find());
         environment.cloneBlueDatabase();
         // a short refresh interval on GREEN, so the proxy counts its node as not reporting after 10 seconds

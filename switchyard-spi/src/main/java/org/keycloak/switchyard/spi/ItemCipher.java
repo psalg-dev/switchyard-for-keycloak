@@ -90,11 +90,21 @@ public final class ItemCipher {
      * @throws UnknownTypeException    when the body authenticates but holds a type that this node does not know
      */
     public SwitchyardPayload open(SwitchyardBatch batch, SwitchyardItem item) throws AuthenticationException, UnknownTypeException {
-        if (!keyId.equals(batch.keyId())) {
-            throw new AuthenticationException("the batch is encrypted with key " + batch.keyId() + ", not with key " + keyId, null);
+        return open(batch.schemaVersion(), batch.keyId(), batch.realm(), batch.sourceVersion(), item);
+    }
+
+    /**
+     * Opens an item that was sealed with these header fields, as an outbox entry keeps it (R-SPI-75), so the relay seals it again into the
+     * batch it sends.
+     */
+    public SwitchyardPayload open(int schemaVersion, String itemKeyId, String realm, String sourceVersion, SwitchyardItem item)
+            throws AuthenticationException, UnknownTypeException {
+        if (!keyId.equals(itemKeyId)) {
+            throw new AuthenticationException("the batch is encrypted with key " + itemKeyId + ", not with key " + keyId, null);
         }
         ClearFields clear = item.clear() == null ? ClearFields.NONE : item.clear();
-        byte[] plaintext = decrypt(new Sealed(item.nonce(), item.body()), AssociatedData.of(batch, item.type(), clear));
+        byte[] plaintext = decrypt(new Sealed(item.nonce(), item.body()),
+                AssociatedData.of(schemaVersion, itemKeyId, realm, sourceVersion, item.type(), clear));
         SwitchyardPayload payload;
         try {
             payload = MAPPER.readValue(plaintext, SwitchyardPayload.class);

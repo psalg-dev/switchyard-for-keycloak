@@ -54,7 +54,7 @@ Look up an ID such as `D-98`, `L-21`, `R-SPI-16`, `TM-5` or `KF-3` by searching 
   Don't start a task whose prerequisites are open.
 - If code and spec disagree, stop and report it.
   Do not silently change behaviour, and do not edit `.spec/` or tick task boxes unless the task says so.
-- Commit regularly and automatically, without waiting to be asked, at each meaningful step: a spec, plan or task list draft or revision, each completed task once the full verify is green, and each fix.
+- Commit regularly and automatically, without waiting to be asked, at each meaningful step: a spec, plan or task list draft or revision, each completed task once its required checks are green, and each fix.
   Keep each commit focused on one logical change with a message that explains why.
   When sub-agents do the work, they prepare the change and report; the coordinator commits.
 - Commit locally, but push only after the maintainer agrees to that push; this includes force-pushes, which also rewrite `main` for everyone else.

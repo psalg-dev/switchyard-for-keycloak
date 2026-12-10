@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.annotation.JsonSubTypes;
@@ -15,9 +17,14 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.TimeGauge;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
+import org.keycloak.common.util.Time;
 import org.keycloak.switchyard.common.CaptureState;
+import org.keycloak.switchyard.common.DirectSendCounts.Origin;
+import org.keycloak.switchyard.common.DirectSendCounts.Outcome;
+import org.keycloak.switchyard.common.OutboxSummary;
 import org.keycloak.switchyard.common.SwitchyardPayload;
 
 /**
@@ -36,7 +43,15 @@ public class SwitchyardMetrics {
     static final String BATCH_BYTES = "switchyard.capture.batch.bytes";
     static final String SEND = "switchyard.capture.send";
     static final String SEND_FAILURES = "switchyard.capture.send.failures";
+    static final String DIRECT_SEND_ATTEMPTS = "switchyard.direct.send.attempts";
     static final String LOCK_WAIT = "switchyard.guard.lock.wait";
+    static final String OUTBOX_ENTRIES = "switchyard.outbox.entries";
+    static final String OUTBOX_OLDEST_AGE = "switchyard.outbox.oldest.age";
+    static final String OUTBOX_OLDEST_PENDING_AGE = "switchyard.outbox.oldest.pending.age";
+    static final String OUTBOX_WRITTEN = "switchyard.outbox.written";
+    static final String OUTBOX_SENT = "switchyard.outbox.sent";
+    static final String OUTBOX_DEAD_LETTERED = "switchyard.outbox.dead.lettered";
+    static final String OUTBOX_REMOVED = "switchyard.outbox.removed";
 
     /** The wire type of each item class, as the batch names it. */
     static final Map<Class<?>, String> TYPES = Arrays.stream(SwitchyardPayload.class.getAnnotation(JsonSubTypes.class).value())
@@ -90,7 +105,7 @@ public class SwitchyardMetrics {
     public void batchBytes(int bytes) {
     }
 
-    /** The duration of a send to the proxy, whatever its outcome (R-MET-5). */
+    /** The duration of a captured batch's send, whatever its route or outcome (R-MET-5). */
     public void send(long nanos) {
     }
 
@@ -98,8 +113,32 @@ public class SwitchyardMetrics {
     public void sendFailed(Failure failure) {
     }
 
+    /** A direct-send attempt by its origin and outcome (R-MET-32). */
+    public void directSend(Origin origin, Outcome outcome) {
+    }
+
     /** The wait for the race guard's lock, until taken or given up (R-MET-7). */
     public void lockWait(long nanos) {
+    }
+
+    /** The counts of the cluster's outbox as the node read them last; the gauges show {@code 0} before and on Keycloak 26.6 (R-MET-27). */
+    public void outboxSummary(OutboxSummary summary) {
+    }
+
+    /** Entries written to the outbox (R-MET-27). */
+    public void outboxWritten(int count) {
+    }
+
+    /** Entries that the relay sent and the proxy acknowledged (R-MET-27). */
+    public void outboxSent(int count) {
+    }
+
+    /** Entries that became dead letters (R-MET-27). */
+    public void outboxDeadLettered(int count) {
+    }
+
+    /** Entries that an administrator removed (R-MET-27). */
+    public void outboxRemoved(int count) {
     }
 
     private static final class Active extends SwitchyardMetrics {
@@ -111,7 +150,13 @@ public class SwitchyardMetrics {
         private final DistributionSummary batchBytes;
         private final Timer send;
         private final Map<Failure, Counter> failures = new EnumMap<>(Failure.class);
+        private final Map<Origin, Map<Outcome, Counter>> directSends = new EnumMap<>(Origin.class);
         private final Timer lockWait;
+        private final AtomicReference<OutboxSummary> outbox = new AtomicReference<>(OutboxSummary.EMPTY);
+        private final Counter outboxWritten;
+        private final Counter outboxSent;
+        private final Counter outboxDeadLettered;
+        private final Counter outboxRemoved;
 
         Active(MeterRegistry registry) {
             Gauge.builder(BUILD_INFO, () -> 1).tag("version", Switchyard.VERSION)
@@ -132,12 +177,41 @@ public class SwitchyardMetrics {
             send = Timer.builder(SEND)
                     .serviceLevelObjectives(Duration.ofMillis(25), Duration.ofMillis(50), Duration.ofMillis(100), Duration.ofMillis(200),
                             Duration.ofMillis(300), Duration.ofSeconds(1))
-                    .description("The time of a send to the proxy").register(registry);
+                    .description("The time of a captured batch's send on either route").register(registry);
             for (Failure failure : Failure.values()) {
                 failures.put(failure, Counter.builder(SEND_FAILURES).tag("outcome", failure.tag())
-                        .description("Sends to the proxy that did not succeed").register(registry));
+                        .description("Sends of captured batches on either route that did not succeed").register(registry));
+            }
+            for (Origin origin : Origin.values()) {
+                Map<Outcome, Counter> outcomes = new EnumMap<>(Outcome.class);
+                for (Outcome outcome : Outcome.values()) {
+                    outcomes.put(outcome, Counter.builder(DIRECT_SEND_ATTEMPTS).tag("origin", origin.tag()).tag("outcome", outcome.tag())
+                            .description("Direct batch send attempts by this node").register(registry));
+                }
+                directSends.put(origin, outcomes);
             }
             lockWait = Timer.builder(LOCK_WAIT).description("The wait for the race guard's lock").register(registry);
+            outboxWritten = outboxCounter(registry, OUTBOX_WRITTEN, "Entries this node wrote to its cluster's outbox");
+            outboxSent = outboxCounter(registry, OUTBOX_SENT, "Outbox entries this node sent and the proxy acknowledged");
+            outboxDeadLettered = outboxCounter(registry, OUTBOX_DEAD_LETTERED, "Outbox entries this node made dead letters");
+            outboxRemoved = outboxCounter(registry, OUTBOX_REMOVED, "Outbox entries an administrator removed on this node");
+            // R-MET-27: every node reads the same table, so the tag scope=cluster tells dashboards not to sum the nodes' values
+            Gauge.builder(OUTBOX_ENTRIES, outbox, current -> current.get().pending()).tag("status", "pending").tag("scope", "cluster")
+                    .description("Entries of the cluster's outbox, by status").register(registry);
+            Gauge.builder(OUTBOX_ENTRIES, outbox, current -> current.get().deadLetters()).tag("status", "dead_letter").tag("scope", "cluster")
+                    .description("Entries of the cluster's outbox, by status").register(registry);
+            TimeGauge.builder(OUTBOX_OLDEST_AGE, outbox, TimeUnit.MILLISECONDS, current -> {
+                Long oldest = current.get().oldestCreatedAt();
+                return oldest == null ? 0 : Math.max(0, Time.currentTimeMillis() - oldest);
+            }).tag("scope", "cluster").description("The age of the oldest entry of the cluster's outbox, 0 without one").register(registry);
+            TimeGauge.builder(OUTBOX_OLDEST_PENDING_AGE, outbox, TimeUnit.MILLISECONDS, current -> {
+                Long oldest = current.get().oldestPendingCreatedAt();
+                return oldest == null ? 0 : Math.max(0, Time.currentTimeMillis() - oldest);
+            }).tag("scope", "cluster").description("The age of the oldest pending entry of the cluster's outbox, 0 without one").register(registry);
+        }
+
+        private static Counter outboxCounter(MeterRegistry registry, String name, String description) {
+            return Counter.builder(name).description(description).register(registry);
         }
 
         private static Counter applyBatches(MeterRegistry registry, String outcome) {
@@ -192,8 +266,38 @@ public class SwitchyardMetrics {
         }
 
         @Override
+        public void directSend(Origin origin, Outcome outcome) {
+            directSends.get(origin).get(outcome).increment();
+        }
+
+        @Override
         public void lockWait(long nanos) {
             lockWait.record(Duration.ofNanos(nanos));
+        }
+
+        @Override
+        public void outboxSummary(OutboxSummary summary) {
+            outbox.set(summary);
+        }
+
+        @Override
+        public void outboxWritten(int count) {
+            outboxWritten.increment(count);
+        }
+
+        @Override
+        public void outboxSent(int count) {
+            outboxSent.increment(count);
+        }
+
+        @Override
+        public void outboxDeadLettered(int count) {
+            outboxDeadLettered.increment(count);
+        }
+
+        @Override
+        public void outboxRemoved(int count) {
+            outboxRemoved.increment(count);
         }
     }
 }

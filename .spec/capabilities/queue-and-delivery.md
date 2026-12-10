@@ -3,7 +3,7 @@
 Status: living; a capability file of the living specs (`D-278`).
 
 This is the current contract of how the Switchyard proxy keeps the batches it accepted for each target cluster and delivers them: the queue per target, its order by user, session and single-use key, its limit, its indexes and the futures that holds wait on, the spill of a target's queue to disk, the delivery with its retries and its log lines, the purge, and what a shutdown loses.
-It collects the requirements `R-DLV-*` and `R-PRX-*` of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [009](../specs/009-hardening/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [023](../specs/023-review-findings/spec.md) and [024](../specs/024-security-review/spec.md) that concern the queue and the delivery, as they hold now.
+It collects the requirements `R-DLV-*` and `R-PRX-*` of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [009](../specs/009-hardening/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [023](../specs/023-review-findings/spec.md), [024](../specs/024-security-review/spec.md) and [026](../specs/026-durable-replication/spec.md) that concern the queue and the delivery, as they hold now.
 These specs keep requirements of other capabilities and stay as they are; where a later spec restated a requirement, this file holds the latest text.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-PRX-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -57,6 +57,7 @@ Out of scope:
   The store's entry counts the failed attempts of its batch, and the claimed batch carries the count to the delivery, which keeps the backoff's policy (`D-287`).
   Why: the entry already leaves the queue on every way out, so the count needs no removal of its own.
   Rejected: removing the delivery's map entry on the purge, the logout, the sleep and the lost spill, as each new way out would need one more removal.
+- **R-PRX-109** THE proxy SHALL keep its queue and its spill (018) for the proxy-only route and the drain.
 
 ### Delivery
 
@@ -83,6 +84,8 @@ Out of scope:
 - **R-DLV-15** WHEN a delivery to a cluster fails with a status other than `204` or `422`, or times out, THE proxy SHALL log a `WARN` line with the cluster, the status and the `seqId`, at most once per cluster and status per minute (`D-178`).
 - **R-DLV-16** WHEN the target's extension rejects a batch with `422`, THE proxy SHALL log in its `WARN` line, with the reason, the user IDs and the user session IDs of the batch's items, read from their clear fields (`R-WIRE-16`), as a resync body, and keep them with the rejected batch in the authenticated status JSON.
   Why the IDs: Keycloak's user and session IDs are usually random UUIDs that identify no one without the database, though a user of a federation without import has an ID `f:<provider>:<external ID>`, whose external ID can be the LDAP username; they are the only way to find the users to resync, and usernames, emails and other attributes stay out of the log, the status page and the traces.
+- **R-DLV-20** WHEN the proxy gives up on a batch after `switchyard.delivery.max-retry-time`, or fails to write it to its spill, THE proxy SHALL ask the source cluster's extension to resync the batch's user and session keys with the flag `outbox` (`R-RSY-11`), and SHALL still log the batch.
+  Why: the extension's outbox then takes over a change that the proxy dropped; single-use records stay out, as for parked keys (`D-179`).
 
 ### The queue's limit and what a shutdown loses
 
@@ -293,6 +296,8 @@ Those that do are under their requirement.
 | `R-PRX-95` … `R-PRX-98` | `InMemoryEventStoreTest`, `RequestHoldTest`, `DeliveryTest` |
 | The cost of `R-PRX-91` … `R-PRX-93` | `EventStoreScalingTest` (`R-TST-10`) |
 | The spill end to end | `SpillIT` (`R-TST-8`) |
+| `R-DLV-20` | `DelivererTest`, `ResyncResourceTest` |
+| `R-PRX-109` | `RouteRoutesTest` |
 
 ## History
 
@@ -306,3 +311,4 @@ Those that do are under their requirement.
 - [019](../specs/019-queue-complexity/spec.md) added the indexes and the futures (`R-PRX-91` to `R-PRX-99`), with `D-256` to `D-260` and `D-264`.
 - [023](../specs/023-review-findings/spec.md) added the fence of a timed-out apply and the bound during the read-back (`R-DLV-18`, `R-PRX-105`), and restated `R-PRX-26` and `R-PRX-71`, with `D-273`; the apply's side of the fence is `D-265` in [Apply and resync](apply-and-resync.md).
 - [024](../specs/024-security-review/spec.md) added the summary of the spill, the clearing of the failed batches and the batch that leaves nothing behind (`R-PRX-106` to `R-PRX-108`), and restated `R-DLV-9`, `R-DLV-10` and `R-PRX-37` for the shutdown's counts and the bounded list of failed batches, with `D-279` to `D-281`, `D-284` to `D-287` and `D-290`.
+- [026](../specs/026-durable-replication/spec.md) kept the queue for the proxy route and the drain, and handed a batch the proxy gives up to the source's outbox (`R-PRX-109`, `R-DLV-20`).

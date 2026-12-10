@@ -99,8 +99,9 @@ Realm settings, clients, roles, groups and the other structural configuration ar
 **What happens if the Switchyard proxy is down?**
 All public traffic passes through the proxy, so users can't reach either cluster until it is back; it is a single point of failure during the migration window, by design.
 Both clusters keep running, and the Switchyard extension never blocks or fails a Keycloak request because the proxy is unreachable.
-Changes made while the proxy couldn't record them aren't replicated and are logged so they can be reconciled.
-In an emergency, the load balancer can send traffic straight to the active cluster; the queue toward the other cluster is lost then, and the migration starts again from a new clone.
+On Keycloak 26.7 and later, changes made while the proxy couldn't take them wait in the cluster's database and are sent once it is back; with the direct route, the clusters send their changes to each other and don't need the proxy for them at all, except during a switch.
+On Keycloak 26.6, such changes aren't replicated and are logged so they can be reconciled.
+In an emergency, the load balancer can send traffic straight to the active cluster; the queue toward the other cluster is lost then, unless the direct route kept it empty, and otherwise the migration starts again from a new clone.
 Existing single sign-on sessions keep working, but logins in progress have to start over, because their cookies and codes still carry the proxy's cluster markers.
 
 **Is it safe to expose?**
@@ -119,6 +120,7 @@ Keycloak migrates the schema on startup and does not support mixed versions on o
 
 **Why does everything go through one proxy?**
 One component switches public traffic between the clusters and puts all replicated changes in order, so the Keycloak nodes don't have to coordinate with each other.
+With the direct route, the nodes send their changes to the other cluster themselves while no switch runs, and the proxy orders them only during a switch.
 The price is a single point of failure during the migration window; the proxy runs as a single instance while Switchyard records, and you replace it, or run several instances, only while Switchyard sleeps.
 It works with multi-site deployments when it sits outside the sites, in front of them.
 
@@ -151,9 +153,9 @@ The files only save memory: a restart of the proxy still loses the queue.
 
 - Ignoring the operational preconditions, especially key rotation and structural edits.
 - The multi-node edge cases accepted in the known limitations, for example a change that a node sends without the race guard's lock, which can arrive after a newer one.
-- Changes that happen while the proxy is unreachable, or while its queue is full because the other cluster was down for too long: they are logged on the cluster, and an admin can resync the affected users and sessions.
+- On Keycloak 26.6, changes that happen while the proxy is unreachable, or while its queue is full because the other cluster was down for too long: they are logged on the cluster, and an admin can resync the affected users and sessions; on Keycloak 26.7 and later, they wait in the cluster's database and are sent later.
 - The proxy itself: it runs as a single instance, so it cannot be clustered and is a single point of failure during the migration window.
-  A restart keeps its mode in a state file but loses the queue, in memory and on disk.
+  A restart keeps its mode in a state file but loses the queue, in memory and on disk; with the direct route, the queue stays empty while no switch runs, so a restart then loses nothing.
   A graceful stop logs how many batches each cluster loses, and then the administrator clones the database again or resyncs the users who changed.
 
 **What are we deliberately not doing yet?**

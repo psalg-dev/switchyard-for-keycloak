@@ -63,7 +63,8 @@ if ! grep -q "image: quay.io/ahus1/switchyard:$version" .generated/podman-compos
   echo "podman-compose does not read the published proxy image from the ZIP's compose.yaml, see $example/.generated/podman-compose.yaml" >&2
   exit 1
 fi
-docker compose up -d
+# --build, because an image of an earlier run with the same tag would otherwise stay
+docker compose up -d --build
 
 # shellcheck source=/dev/null
 . .generated/sandbox.env
@@ -82,7 +83,7 @@ ready BLUE
 # one node per cluster, which records once the capture state is stored
 bin/wake.sh
 docker compose --profile clone run --rm clone
-docker compose --profile green up -d kc-green
+docker compose --profile green up -d --build kc-green
 ready GREEN
 
 ../smoke-test.sh

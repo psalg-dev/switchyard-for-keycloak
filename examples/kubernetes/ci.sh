@@ -120,7 +120,7 @@ manage() {
   curl -sS --max-time 20 --cacert "$generated/certs/ca.pem" -H @<(printf 'Authorization: Bearer %s\n' "$secret") "$@"
 }
 ready() {
-  for _ in $(seq 120); do
+  for _ in $(seq 240); do
     if manage "https://localhost:9000/q/switchyard/status" 2>/dev/null | tr -d '\n ' | grep -q "\"$1\":{[^}]*\"ready\":true"; then
       return 0
     fi
@@ -151,7 +151,7 @@ echo "Running the smoke test …"
 kc delete job smoke-test --ignore-not-found
 kc create configmap smoke-test --from-file="$repo/examples/smoke-test.sh" --dry-run=client -o yaml | apply
 kc apply -f "$here/smoke-test-job.yaml"
-for _ in $(seq 120); do
+for _ in $(seq 240); do
   if [ -n "$(kc get job smoke-test -o jsonpath='{.status.succeeded}')" ] || [ -n "$(kc get job smoke-test -o jsonpath='{.status.failed}')" ]; then
     break
   fi

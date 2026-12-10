@@ -37,6 +37,12 @@ A new one goes into the profile's includes and the default build's excludes in `
 `-Dit.test` replaces these includes and excludes, so it runs a test of the extended profile without `-Pextended`.
 They run where a feature's plan says, at the end of each feature's implementation, and weekly in CI.
 
+## Dashboard queries and alert rules
+
+`dev/promtool.sh` runs `promtool` from the Prometheus image of the end-to-end environment on `dev/promtool/*.test.yaml`: it checks the example rules file and the expressions of the dashboard's outbox and direct-send panels against series of two nodes that differ, absent data, counter rates and the timing of the outbox alerts.
+`MetricsIT` checks that the names and label values these queries use appear in a real scrape; the fixtures check what the expressions compute.
+Add a fixture there when a dashboard panel or an alert rule aggregates, and mirror the expression it uses.
+
 ## Screenshots and the recording
 
 `dev/ci.sh slides-media` starts the sandbox, runs the demo's cycle with a steady load, and keeps the screenshots of the demo's steps and of the chosen Grafana panels, in both modes, and the demo's video in `dev/.generated/slides-media/`; it runs only on request, as it takes about 15 minutes and the sandbox's ports.

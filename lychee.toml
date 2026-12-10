@@ -2,7 +2,7 @@
 offline = true
 include_fragments = "anchor-only"
 # the ZIP's README links paths of the ZIP; the CI job compose checks it in the unpacked ZIP
-exclude_path = ["^attic/", "(^|/)node_modules/", "(^|/)target/", "^switchyard-dist/src/main/assembly/README\\.md$"]
+exclude_path = ["^attic/", "^\\.spec/templates/", "(^|/)node_modules/", "(^|/)target/", "^switchyard-dist/src/main/assembly/README\\.md$"]
 hidden = true
 # Screenshot names an image without its mode, which Slidev serves from docs/slides/public/
 exclude = ["/docs/slides/screenshots/"]

@@ -36,6 +36,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.DatabaseFacts;
@@ -155,9 +156,40 @@ class PreflightTest {
                 StatusCode.CLUSTERS_SHARE_MEMBER, StatusCode.CLOCK_DIFFERS, StatusCode.UNTESTED_VERSION, StatusCode.DISPATCH_TIMEOUT_TOO_SHORT,
                 StatusCode.CUSTOM_PROVIDER, StatusCode.WRAPPER_BYPASSED, StatusCode.DATABASE_NOT_TESTED, StatusCode.USER_MANAGED_ACCESS,
                 StatusCode.WORKFLOW_ACROSS_SWITCH, StatusCode.PREFLIGHT_UNREADABLE, StatusCode.UNKNOWN_WRITES, StatusCode.CUSTOM_ENDPOINT,
-                StatusCode.SSF_POLL_STREAM), checks.stream().map(Check::code).collect(Collectors.toSet()));
+                StatusCode.SSF_POLL_STREAM, StatusCode.OUTBOX), checks.stream().map(Check::code).collect(Collectors.toSet()));
         assertTrue(checks.stream().allMatch(c -> c.status() == Status.OK), checks.toString());
-        assertEquals(18, checks.size());
+        assertEquals(20, checks.size());
+    }
+
+    @Test
+    void theOutboxIsReportedPerClusterByItsKeycloakVersion() {
+        // R-PRE-18
+        var old = new ClusterFacts(true, null, PROXY, "26.6.4", healthy(ClusterName.BLUE, "blue-1").nodes(), List.of(), null);
+        var current = new ClusterFacts(true, null, PROXY, "26.8.2", healthy(ClusterName.GREEN, "green-1").nodes(), List.of(), null);
+        var found = of(evaluate(old, current), StatusCode.OUTBOX);
+        assertEquals(2, found.size(), found.toString());
+        assertEquals(ClusterName.BLUE, found.get(0).cluster());
+        assertEquals(Status.OK, found.get(0).status());
+        assertTrue(found.get(0).detail().contains("26.6.4") && found.get(0).detail().contains("no outbox table") && found.get(0).detail().contains("only logged"), found.get(0).detail());
+        assertEquals(ClusterName.GREEN, found.get(1).cluster());
+        assertEquals(Status.OK, found.get(1).status());
+        assertTrue(found.get(1).detail().contains("26.8.2") && found.get(1).detail().contains("waits in Keycloak's outbox table"), found.get(1).detail());
+        assertEquals(null, found.get(1).next());
+    }
+
+    @Test
+    void theOutboxStartsWithKeycloak26_7AndSaysNothingWithoutAVersion() {
+        // R-PRE-18
+        for (var entry : Map.of("26.7.0", true, "26.10.1", true, "27.0.0", true, "26.6.9", false).entrySet()) {
+            var cluster = new ClusterFacts(true, null, PROXY, entry.getKey(), List.of(), List.of(), null);
+            var detail = of(evaluate(cluster, cluster), StatusCode.OUTBOX).get(0).detail();
+            assertEquals(entry.getValue(), detail.contains("waits in Keycloak's outbox table"), entry.getKey() + ": " + detail);
+        }
+        var unknown = new ClusterFacts(false, "it does not answer", null, null, List.of(), List.of(), null);
+        var found = of(evaluate(unknown, unknown), StatusCode.OUTBOX);
+        assertEquals(1, found.size(), found.toString());
+        assertEquals(null, found.get(0).cluster());
+        assertEquals(null, found.get(0).detail());
     }
 
     @Test
@@ -223,20 +255,113 @@ class PreflightTest {
         assertOk(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 1_900, 0))), healthy(ClusterName.GREEN, "green-1")), StatusCode.CLOCK_DIFFERS);
         assertOk(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 1_000, 0))), healthy(ClusterName.GREEN, "green-1")), StatusCode.CLOCK_DIFFERS);
         var behind = evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 3_000, 0))), healthy(ClusterName.GREEN, "green-1"));
-        var check = only(behind, StatusCode.CLOCK_DIFFERS, Status.ERROR);
+        var warning = only(behind, StatusCode.CLOCK_DIFFERS, Status.WARN);
+        assertTrue(warning.detail().contains("blue-1") && warning.detail().contains("second report"), warning.detail());
+        var confirmedBehind = evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clockWithPrevious("blue-1", now - 3_000, 0, 5_000))),
+                healthy(ClusterName.GREEN, "green-1"));
+        var check = only(confirmedBehind, StatusCode.CLOCK_DIFFERS, Status.ERROR);
         assertEquals(ClusterName.BLUE, check.cluster());
         assertTrue(check.detail().contains("blue-1"), check.detail());
         assertFalse(check.next().isBlank());
-        var ahead = evaluate(healthy(ClusterName.BLUE, "blue-1"), with(healthy(ClusterName.GREEN, "green-1"), List.of(clock("green-1", now + 3_000, 0))));
+        var ahead = evaluate(healthy(ClusterName.BLUE, "blue-1"), with(healthy(ClusterName.GREEN, "green-1"),
+                List.of(clockWithPrevious("green-1", now + 3_000, 0, 5_000))));
         assertEquals(ClusterName.GREEN, only(ahead, StatusCode.CLOCK_DIFFERS, Status.ERROR).cluster());
+        var tooSoon = evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clockWithPrevious("blue-1", now - 3_000, 0, 4_999))),
+                healthy(ClusterName.GREEN, "green-1"));
+        assertEquals(Status.WARN, only(tooSoon, StatusCode.CLOCK_DIFFERS, Status.WARN).status());
         // a report that took 4 s to arrive raises the tolerance by 2 s, to 4 s
         assertOk(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 3_900, 4_000))), healthy(ClusterName.GREEN, "green-1")), StatusCode.CLOCK_DIFFERS);
-        assertEquals(Status.ERROR, only(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 4_100, 4_000))), healthy(ClusterName.GREEN, "green-1")),
-                StatusCode.CLOCK_DIFFERS, Status.ERROR).status());
+        assertEquals(Status.WARN, only(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clock("blue-1", now - 4_100, 4_000))),
+                healthy(ClusterName.GREEN, "green-1")), StatusCode.CLOCK_DIFFERS, Status.WARN).status());
+        assertEquals(Status.ERROR, only(evaluate(with(healthy(ClusterName.BLUE, "blue-1"), List.of(clockWithPrevious("blue-1", now - 4_100, 4_000, 5_000))),
+                healthy(ClusterName.GREEN, "green-1")), StatusCode.CLOCK_DIFFERS, Status.ERROR).status());
+    }
+
+    private static List<Check> clocksOnRoute(CaptureRoute route, ClusterFacts blue, ClusterFacts green) {
+        var in = inputs(CaptureState.RECORDING, blue, green);
+        return Preflight.evaluate(new Inputs(in.proxyVersion(), in.desired(), in.forwardTimeout(), in.testedMinors(), in.now(), in.clusters(), Map.of(), List.of(), null, route));
+    }
+
+    private static ClusterFacts windowed(ClusterName cluster, String name, long offsetMillis, long windowMillis) {
+        return windowed(cluster, name, offsetMillis, windowMillis, 0);
+    }
+
+    private static ClusterFacts windowed(ClusterName cluster, String name, long offsetMillis, long windowMillis, long tookMillis) {
+        var reported = new NodeReport.Facts(PROXY, "26.6.4", "key", 300, Map.of("user", List.of("jpa", "switchyard"), "singleUseObject", List.of("infinispan", "switchyard")),
+                List.of(), windowMillis);
+        return with(healthy(cluster, name),
+                List.of(node(cluster, name, CaptureState.RECORDING, List.of(name), reported, NOW.toEpochMilli() - offsetMillis, tookMillis)));
+    }
+
+    private static ClusterFacts withoutWindow(ClusterName cluster, String name, long offsetMillis) {
+        return with(healthy(cluster, name),
+                List.of(node(cluster, name, CaptureState.RECORDING, List.of(name), facts(), NOW.toEpochMilli() - offsetMillis, 0)));
+    }
+
+    @Test
+    void theProxyRouteIgnoresTheDifferenceBetweenTheNodesOfBothClusters() {
+        var checks = clocksOnRoute(CaptureRoute.PROXY, windowed(ClusterName.BLUE, "blue-1", 2_000, 5_000), windowed(ClusterName.GREEN, "green-1", -2_000, 5_000));
+        assertOk(checks, StatusCode.CLOCK_DIFFERS);
+        assertNull(of(checks, StatusCode.CLOCK_DIFFERS).get(0).detail());
+        // the proxy route keeps warning about a node that differs from the proxy
+        only(clocksOnRoute(CaptureRoute.PROXY, windowed(ClusterName.BLUE, "blue-1", 3_000, 5_000), windowed(ClusterName.GREEN, "green-1", 0, 5_000)),
+                StatusCode.CLOCK_DIFFERS, Status.WARN);
+    }
+
+    @Test
+    void theDirectRouteFailsOnlyAboveHalfTheApplyWindow() {
+        var below = clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_000, 5_000), windowed(ClusterName.GREEN, "green-1", -1_000, 5_000));
+        assertTrue(only(below, StatusCode.CLOCK_DIFFERS, Status.OK).detail().contains("2000 ms"));
+        // exactly half of the window is allowed
+        assertEquals(Status.OK, only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_250, 5_000),
+                windowed(ClusterName.GREEN, "green-1", -1_250, 5_000)), StatusCode.CLOCK_DIFFERS, Status.OK).status());
+        var above = only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 2_000, 5_000), windowed(ClusterName.GREEN, "green-1", -2_000, 5_000)),
+                StatusCode.CLOCK_DIFFERS, Status.ERROR);
+        assertTrue(above.detail().contains("4000 ms") && above.detail().contains("5000 ms"), above.detail());
+        assertFalse(above.next().isBlank());
+    }
+
+    @Test
+    void theDirectRouteEstimatesNodeClocksAtTheMiddleOfEachReport() {
+        var check = only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_000, 5_000, 1_000),
+                windowed(ClusterName.GREEN, "green-1", -1_000, 5_000)), StatusCode.CLOCK_DIFFERS, Status.OK);
+        assertTrue(check.detail().contains("1500 ms"), check.detail());
+    }
+
+    @Test
+    void theDirectRouteUsesHalfTheSmallestReportedWindow() {
+        // a difference of 2 s passes for a 5 s window but not for a 3 s one
+        assertEquals(Status.OK, only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_000, 5_000),
+                windowed(ClusterName.GREEN, "green-1", -1_000, 5_000)), StatusCode.CLOCK_DIFFERS, Status.OK).status());
+        only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_000, 5_000), windowed(ClusterName.GREEN, "green-1", -1_000, 3_000)),
+                StatusCode.CLOCK_DIFFERS, Status.ERROR);
+    }
+
+    @Test
+    void theDirectRouteRequiresEveryLiveNodeToReportItsApplyWindow() {
+        var check = only(clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 1_000, 5_000),
+                withoutWindow(ClusterName.GREEN, "green-1", -1_000)), StatusCode.CLOCK_DIFFERS, Status.ERROR);
+        assertTrue(check.detail().contains("2000 ms") && check.detail().contains("green-1") && check.detail().contains("direct apply window"), check.detail());
+        assertTrue(check.next().contains("choose the proxy route"), check.next());
+    }
+
+    @Test
+    void theDirectRouteReportsItsClockDifferenceAlongsideProxyClockWarnings() {
+        var checks = clocksOnRoute(CaptureRoute.DIRECT, windowed(ClusterName.BLUE, "blue-1", 3_000, 5_000),
+                windowed(ClusterName.GREEN, "green-1", 1_000, 5_000));
+        assertTrue(of(checks, StatusCode.CLOCK_DIFFERS).stream().anyMatch(check -> check.status() == Status.WARN));
+        var summary = of(checks, StatusCode.CLOCK_DIFFERS).stream().filter(check -> check.status() == Status.OK).findFirst().orElseThrow();
+        assertTrue(summary.detail().contains("2000 ms"));
     }
 
     private static NodeReports.Entry clock(String name, long sentAt, long took) {
         return node(ClusterName.BLUE, name, CaptureState.RECORDING, List.of(name), facts(), sentAt, took);
+    }
+
+    private static NodeReports.Entry clockWithPrevious(String name, long sentAt, long took, long gapMillis) {
+        var current = clock(name, sentAt, took);
+        return new NodeReports.Entry(current.report(), current.receivedAt(), current.tookMillis(), current.silent(),
+                new NodeReports.ClockReading(sentAt - gapMillis, NOW.minusMillis(gapMillis), took));
     }
 
     @Test
@@ -429,7 +554,7 @@ class PreflightTest {
     }
 
     @Test
-    void onlyAVersionMismatchAClockDifferenceAndANodeThatDoesNotRecordAreErrors() {
+    void onlyAVersionMismatchAndANodeThatDoesNotRecordAreErrorsUntilAClockDifferenceIsConfirmed() {
         var old = new NodeReport.Facts("0.9.0", "27.1.0", "other", 100, Map.of("user", List.of("custom")), List.of("user"));
         var sleeping = node(ClusterName.GREEN, "green-1", CaptureState.SLEEPING, List.of("blue-1", "green-1"), old, 1, 0);
         var green = with(new ClusterFacts(false, "gone", "0.9.0", null, List.of(), List.of(), null), List.of(sleeping));
@@ -437,7 +562,8 @@ class PreflightTest {
                 List.of(new DatabaseFacts.Workflow("w", "w", List.of(new DatabaseFacts.Reason(DatabaseFacts.WorkflowReason.SCHEDULED_STEPS, null))))))));
         var checks = evaluate(blue, green);
         var errors = checks.stream().filter(c -> c.status() == Status.ERROR).map(Check::code).collect(Collectors.toSet());
-        assertEquals(Set.of(StatusCode.VERSION_MISMATCH, StatusCode.CLOCK_DIFFERS, StatusCode.NODE_NOT_RECORDING), errors);
+        assertEquals(Set.of(StatusCode.VERSION_MISMATCH, StatusCode.NODE_NOT_RECORDING), errors);
+        assertEquals(Status.WARN, only(checks, StatusCode.CLOCK_DIFFERS, Status.WARN).status());
         assertTrue(checks.stream().filter(c -> c.status() == Status.WARN).count() >= 8, checks.toString());
         assertTrue(checks.stream().filter(c -> c.status() != Status.OK).allMatch(c -> c.next() != null && !c.next().isBlank() && c.detail() != null));
     }
@@ -610,6 +736,13 @@ class PreflightTest {
         awaitReady();
         reset();
         nodeReports.put(new NodeReport(ClusterName.GREEN, "pf-skewed", CaptureState.RECORDING, 3_600_000L, "pf-kc", new NodeReport.View("v1", List.of("pf-skewed")), List.of(),
+                new NodeReport.Facts(proxyVersion, "26.6.4", "key", 300, Map.of(), List.of()), System.currentTimeMillis() - 10_000));
+        assertEquals(Status.WARN, only(preflight.run().checks(), StatusCode.CLOCK_DIFFERS, Status.WARN).status());
+        var first = nodeReports.reports(ClusterName.GREEN).stream().filter(entry -> entry.report().nodeName().equals("pf-skewed")).findFirst().orElseThrow();
+        await("the next clock report can confirm the difference").pollInterval(Duration.ofMillis(100))
+                .until(() -> Instant.now().isAfter(first.receivedAt().plusSeconds(5)));
+        nodeReports.put(new NodeReport(ClusterName.GREEN, "pf-skewed", CaptureState.RECORDING, 3_600_000L, "pf-kc",
+                new NodeReport.View("v1", List.of("pf-skewed")), List.of(),
                 new NodeReport.Facts(proxyVersion, "26.6.4", "key", 300, Map.of(), List.of()), System.currentTimeMillis() - 10_000));
         var wake = post("/q/switchyard/capture", "{\"state\":\"RECORDING\"}");
         Refusals.assertRefusal(wake, 409, StatusCode.CLOCK_DIFFERS, "pf-skewed", "synchronize the clocks");

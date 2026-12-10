@@ -20,6 +20,7 @@ import java.util.UUID;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.Mode;
@@ -28,7 +29,8 @@ import org.keycloak.switchyard.proxy.common.Mode;
  * A {@link StateStore} that persists every change to a state file before it publishes the change (R-PRX-31).
  * The file holds the mode, the desired capture state, the last change, the time of the last capture change, the drain's deadline and the timeline,
  * and no queue data, no {@code seqId} and no secret (R-PRX-33).
- * It also holds {@code running}, true from a start to a graceful stop, so the next start knows whether the last stop was graceful (D-199).
+ * It also holds {@code running}, true from a start to a graceful stop, so the next start knows whether the last stop was graceful (D-199),
+ * and {@code route}, the route of replication that the operator chose, which a file without it reads as {@code proxy} (R-PRX-110).
  * Format version 1, which has none of the last three, is read with an empty timeline and written as version 2 at the next change (R-PRX-42).
  */
 public final class FileStateStore implements StateStore {
@@ -119,7 +121,9 @@ public final class FileStateStore implements StateStore {
                 optional(root, "changedBy"),
                 captureChangedAt == null ? null : Instant.parse(captureChangedAt),
                 deadline == null ? null : Instant.parse(deadline),
-                readTimeline(root.get("timeline")));
+                readTimeline(root.get("timeline")),
+                false,
+                CaptureRoute.fromWireValue(optional(root, "route")));
     }
 
     private static String optional(JsonNode root, String name) {
@@ -221,6 +225,13 @@ public final class FileStateStore implements StateStore {
     }
 
     @Override
+    public synchronized void setRoute(CaptureRoute next) {
+        State after = state.withRoute(Objects.requireNonNull(next));
+        write(after);
+        state = after;
+    }
+
+    @Override
     public synchronized boolean recordRules(String hash, String by) {
         if (Objects.equals(state.lastRulesHash(), hash)) {
             return false;
@@ -283,6 +294,7 @@ public final class FileStateStore implements StateStore {
         node.put("captureChangedAt", value.captureChangedAt() == null ? null : value.captureChangedAt().toString());
         node.put("drainDeadline", value.drainDeadline() == null ? null : value.drainDeadline().toString());
         node.put("running", running);
+        node.put("route", value.route().wireValue());
         var timeline = node.putObject("timeline");
         var entries = timeline.putArray("entries");
         for (Timeline.Entry entry : value.timeline().entries()) {

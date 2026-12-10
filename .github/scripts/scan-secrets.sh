@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 mode=${1:?files or image}
 target=${2:?directory or image context}
 scan=(trivy --quiet)
-common=(--scanners secret --exit-code 1 --skip-version-check --disable-telemetry)
+common=(--scanners secret --offline-scan --exit-code 1 --skip-version-check --disable-telemetry)
 
 case "$mode" in
   files)
@@ -24,6 +24,7 @@ case "$mode" in
     ;;
   image)
     tag=switchyard-scan:local
+    mkdir -p "$target/data" "$target/spill" # an artifact drops the empty directories
     docker build --quiet --tag "$tag" "$target" > /dev/null
     "${scan[@]}" image "${common[@]}" "$tag"
     ;;

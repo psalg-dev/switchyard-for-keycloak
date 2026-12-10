@@ -108,6 +108,28 @@ class SandboxIT {
                 assertTrue(preflightOutput.matches("(?s).*\"checks\": ?\\[.*"), preflightOutput);
             }
 
+            console.write("rebuild-green\n".getBytes(StandardCharsets.UTF_8));
+            console.flush();
+            Await.until(STARTUP, "GREEN to start", () -> output.toString(StandardCharsets.UTF_8).contains("GREEN is running."));
+            Await.until(STARTUP, "every node to report peer reachability", () -> {
+                JsonNode status = environment.get().proxy().status();
+                return nodesReachPeer(status.path("targets").path("BLUE").path("nodes"))
+                        && nodesReachPeer(status.path("targets").path("GREEN").path("nodes"));
+            });
+            Await.until(STARTUP, "both clusters to report the sandbox refresh interval", () -> {
+                JsonNode targets = environment.get().proxy().status().path("targets");
+                return targets.path("BLUE").path("capture").path("refreshIntervalMillis").asLong() == 10_000
+                        && targets.path("GREEN").path("capture").path("refreshIntervalMillis").asLong() == 10_000;
+            });
+            if (SandboxMain.POSIX) {
+                String directRouteOutput = runScript("route.sh", envFile, "direct");
+                assertTrue(directRouteOutput.contains("\"route\":\"direct\""), directRouteOutput);
+                assertEquals("direct", environment.get().proxy().status().path("route").asText());
+                String proxyRouteOutput = runScript("route.sh", envFile, "proxy");
+                assertTrue(proxyRouteOutput.contains("\"route\":\"proxy\""), proxyRouteOutput);
+                assertEquals("proxy", environment.get().proxy().status().path("route").asText());
+            }
+
             // the example rules file, which the proxy reads from the mounted directory, also after an editor replaced it (R-SBX-22, R-SBX-23)
             assertEquals(SandboxMain.EXAMPLE_RULES, Files.readString(rulesFile));
             assertEquals(0, environment.get().proxy().status().get("writes").get("rules").get("rules").size());
@@ -185,6 +207,18 @@ class SandboxIT {
     }
 
     private static final String EDITED_RULES = "rules:\n  - path: /realms/{realm}/sandbox-test/**\n    methods: [POST]\n    category: open\n";
+
+    private static boolean nodesReachPeer(JsonNode nodes) {
+        if (!nodes.isArray() || nodes.isEmpty()) {
+            return false;
+        }
+        for (JsonNode node : nodes) {
+            if (!node.path("peerReachable").asBoolean(false)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     /** Replaces a file as editors that save atomically do, so the mount of the file's directory shows the new file. */
     private static void replace(Path file, String content) throws IOException {

@@ -86,6 +86,21 @@ public final class ProxyNode {
         return read(response.body());
     }
 
+    /** Chooses the route of replication, {@code proxy} or {@code direct}, as an operator would, and returns the response, also when the proxy refuses. */
+    public HttpResponse<String> requestRoute(String route) {
+        return send(authorized("/q/switchyard/route")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"route\":\"" + route + "\"}")));
+    }
+
+    /** Chooses the route of replication; throws when the proxy refuses it. */
+    public void route(String route) {
+        HttpResponse<String> response = requestRoute(route);
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("Route " + route + " returned " + response.statusCode() + ": " + response.body());
+        }
+    }
+
     /** Requests {@code BLUE} or {@code GREEN} with the drain {@code 0s} and waits until the proxy is in that mode; throws when the proxy refuses it. */
     public void cutover(String mode) {
         cutover(mode, Duration.ZERO);

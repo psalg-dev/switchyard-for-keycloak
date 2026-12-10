@@ -114,6 +114,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     private String dispatchTimeout;
     private final Network network = Network.newNetwork();
     private final List<GenericContainer<?>> containers = new ArrayList<>();
+    private final List<GenericContainer<?>> keycloakContainers = new ArrayList<>();
 
     private PostgreSQLContainer blueDatabase;
     private PostgreSQLContainer greenDatabase;
@@ -266,11 +267,12 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                     .withEnv("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", environment.secrets.adminClientSecret())
                     .withEnv("KC_HEALTH_ENABLED", "true")
                     .withEnv("KC_PROXY_HEADERS", "xforwarded")
+                    .withEnv("KC_SHUTDOWN_DELAY", "0")
                     .withCommand("start-dev")
                     .withExposedPorts(8080, 9000)
                     .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(5)));
             environment.forwardLogs(container, "keycloak-BLUE");
-            environment.start(container);
+            environment.startKeycloakContainer(container);
             environment.blueNode = new KeycloakNode("BLUE", container, environment.secrets.adminClientSecret());
             return environment;
         } catch (RuntimeException e) {
@@ -480,7 +482,12 @@ public final class SwitchyardEnvironment implements AutoCloseable {
      * default {@code jdbc-ping} discovery. The proxy keeps checking and delivering to the first node only.
      */
     public KeycloakNode startSecondBlueNode() {
-        return secondBlueNode = startKeycloak("BLUE-2", "BLUE", "kc-blue-2", blueImage, "db-blue", false);
+        return startSecondBlueNode(Map.of());
+    }
+
+    /** Starts a second node of {@code BLUE} with the runtime options in {@code env}. */
+    public KeycloakNode startSecondBlueNode(Map<String, String> env) {
+        return secondBlueNode = startKeycloak("BLUE-2", "BLUE", "kc-blue-2", blueImage, "db-blue", false, env);
     }
 
     /**
@@ -506,11 +513,49 @@ public final class SwitchyardEnvironment implements AutoCloseable {
         }
     }
 
+    /** Stops {@code GREEN} and starts it again on its database as it is, without a clone, as a restart of its node does. */
+    public KeycloakNode restartGreen() {
+        if (greenNode == null) {
+            throw new IllegalStateException("GREEN does not run");
+        }
+        stopGreen();
+        return startStoppedGreen();
+    }
+
+    /** Stops {@code BLUE} without removing its database. */
+    void stopBlue() {
+        if (blueNode != null) {
+            GenericContainer<?> container = blueNode.container();
+            synchronized (containers) {
+                containers.remove(container);
+                keycloakContainers.remove(container);
+            }
+            stopKeycloakContainer(container);
+            blueNode = null;
+        }
+    }
+
+    /** Starts a stopped serving node on its existing database. */
+    KeycloakNode startStoppedBlue() {
+        blueNode = startKeycloak("BLUE", "BLUE", "kc-blue", blueImage, "db-blue", false, Map.of());
+        return blueNode;
+    }
+
+    /** Starts a stopped serving node on its existing database. */
+    KeycloakNode startStoppedGreen() {
+        greenNode = startKeycloak("GREEN", "GREEN", "kc-green", greenImage, "db-green", false, Map.of());
+        return greenNode;
+    }
+
     /** Stops {@code GREEN}; its database stays until the next clone. */
     public void stopGreen() {
         if (greenNode != null) {
-            containers.remove(greenNode.container());
-            greenNode.container().stop();
+            GenericContainer<?> container = greenNode.container();
+            synchronized (containers) {
+                containers.remove(container);
+                keycloakContainers.remove(container);
+            }
+            stopKeycloakContainer(container);
             greenNode = null;
         }
     }
@@ -625,7 +670,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withEnv("QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT", OTLP_ENDPOINT)
                 .withEnv(proxyEnv)
                 .withExposedPorts(8080, 9000)
-                .waitingFor(Wait.forHttp("/q/switchyard/status").forPort(9000).forStatusCode(401).withStartupTimeout(Duration.ofMinutes(2)));
+                .waitingFor(Wait.forHttp("/q/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(2)));
         if (sandbox == null) {
             // the tests give up a failing batch within seconds (R-DLV-5); the sandbox keeps the defaults
             container.withEnv("SWITCHYARD_DELIVERY_REQUEST_TIMEOUT", "3s").withEnv("SWITCHYARD_DELIVERY_MAX_RETRY_TIME", "5s");
@@ -822,7 +867,8 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withEnv("LDAP_ADMIN", LDAP_BIND_DN)
                 .withEnv("LDAP_ADMIN_PASSWORD", secrets.ldapAdminPassword())
                 .withCopyToContainer(Transferable.of(ldapSeed()), LDAP_SEED)
-                .waitingFor(Wait.forLogMessage(".*slapd starting.*", 1).withStartupTimeout(Duration.ofMinutes(2)));
+                .waitingFor(Wait.forSuccessfulCommand("ldapsearch -x -LLL -H ldap://localhost -b '' -s base namingContexts")
+                        .withStartupTimeout(Duration.ofMinutes(2)));
         if (sandbox != null) {
             container.setPortBindings(List.of(sandbox.binding(sandbox.ldapPort(), 389)));
         }
@@ -885,7 +931,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withCreateContainerCmdModifier(cmd -> cmd.withEntrypoint("java"))
                 .withCommand("-cp", "/tmp/stub", CibaChannelStub.class.getName())
                 .withExposedPorts(CibaChannelStub.PORT)
-                .waitingFor(Wait.forListeningPort());
+                .waitingFor(Wait.forHttp("/health/ready").forPort(CibaChannelStub.PORT).withStartupTimeout(Duration.ofMinutes(2)));
         forwardLogs(container, "ciba-stub");
         start(container);
         return container;
@@ -1013,6 +1059,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withEnv("KC_SPI_EVENTS_LISTENER__SWITCHYARD__PROXY_URL", proxyUrl)
                 .withEnv("KC_SPI_EVENTS_LISTENER__SWITCHYARD__SECRET", secrets.switchyardSecret())
                 .withEnv("KC_SPI_EVENTS_LISTENER__SWITCHYARD__ENCRYPTION_KEY", secrets.encryptionKey())
+                .withEnv("KC_SHUTDOWN_DELAY", "0")
                 // a DEBUG line per dispatched batch, with its item identifiers, and one per scheduled task that ran
                 .withEnv("KC_LOG_LEVEL", "info,org.keycloak.switchyard:debug,org.keycloak.services.scheduled:debug")
                 // Keycloak's expiry tasks run every 15 seconds instead of every 15 minutes, so a test sees them run with the wrapped event store
@@ -1020,6 +1067,9 @@ public final class SwitchyardEnvironment implements AutoCloseable {
                 .withExposedPorts(8080, 9000)
                 // the management interface moves under the relative path too
                 .waitingFor(Wait.forHttp(relativePath + "/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(5)));
+        container.withEnv("KC_SPI_EVENTS_LISTENER__SWITCHYARD__CAPTURE_REFRESH_INTERVAL", sandbox == null ? "5s" : "10s");
+        String peerAlias = "BLUE".equals(cluster) ? "kc-green" : "kc-blue";
+        container.withEnv("KC_SPI_EVENTS_LISTENER__SWITCHYARD__PEER_URL", "http://" + peerAlias + ":8080" + relativePath);
         container.withEnv(env);
         if (DEBUG) {
             // kc.sh opens the debug port without suspending; in the tests, a debugger attaches at the mapped port that the log names
@@ -1056,7 +1106,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
         } else {
             container.withCommand("start", "--optimized");
         }
-        start(container);
+        startKeycloakContainer(container);
         logDebugPort(container, "keycloak-" + name);
         KeycloakNode node = new KeycloakNode(name, container, secrets.adminClientSecret(), relativePath);
         if (sandbox != null) {
@@ -1095,6 +1145,18 @@ public final class SwitchyardEnvironment implements AutoCloseable {
             containers.add(container);
         }
         container.start();
+    }
+
+    private void startKeycloakContainer(GenericContainer<?> container) {
+        synchronized (containers) {
+            keycloakContainers.add(container);
+        }
+        start(container);
+    }
+
+    private static void stopKeycloakContainer(GenericContainer<?> container) {
+        DockerClientFactory.instance().client().stopContainerCmd(container.getContainerId()).withTimeout(30).exec();
+        container.stop();
     }
 
     private static String get(Future<String> image) {
@@ -1145,12 +1207,19 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     @Override
     public void close() {
         List<GenericContainer<?>> running;
+        List<GenericContainer<?>> keycloak;
         synchronized (containers) {
             running = new ArrayList<>(containers);
+            keycloak = new ArrayList<>(keycloakContainers);
         }
         for (int i = running.size() - 1; i >= 0; i--) {
             try {
-                running.get(i).stop();
+                GenericContainer<?> container = running.get(i);
+                if (keycloak.contains(container)) {
+                    stopKeycloakContainer(container);
+                } else {
+                    container.stop();
+                }
             } catch (RuntimeException e) {
                 LoggerFactory.getLogger(SwitchyardEnvironment.class).warn("Unable to stop container", e);
             }

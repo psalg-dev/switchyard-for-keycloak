@@ -89,6 +89,7 @@ class DeliveryTest {
         final List<String> authorizations = new CopyOnWriteArrayList<>();
         final List<String> traceparents = new CopyOnWriteArrayList<>();
         final List<String> applyBys = new CopyOnWriteArrayList<>();
+        final List<String> resyncBodies = new CopyOnWriteArrayList<>();
         final Map<String, Promise<Integer>> gates = new ConcurrentHashMap<>();
         volatile Function<String, Integer> auto = label -> 204;
         volatile String body422 = "{\"error\":\"not_applicable\",\"item\":1,\"reason\":\"nope\"}";
@@ -104,6 +105,13 @@ class DeliveryTest {
                     } else {
                         request.response().setStatusCode(503).end();
                     }
+                    return;
+                }
+                if (request.path().equals("/realms/my%20realm/switchyard/resync")) {
+                    request.body().onSuccess(body -> {
+                        resyncBodies.add(body.toString());
+                        request.response().setStatusCode(202).end("{\"outcome\":\"outbox\",\"entries\":1}");
+                    });
                     return;
                 }
                 request.body().onSuccess(body -> {
@@ -171,6 +179,7 @@ class DeliveryTest {
     private ReadinessMonitor readiness;
     private CaptureMonitor captureMonitor;
     private Deliverer deliverer;
+    private ParkedKeyResync outbox;
     private DeliveryWorker worker;
     private Ingestion ingestion;
     private InMemorySpanExporter spans;
@@ -203,6 +212,7 @@ class DeliveryTest {
         worker.close();
         captureMonitor.close();
         deliverer.close();
+        outbox.close();
         start(extra);
     }
 
@@ -228,7 +238,9 @@ class DeliveryTest {
                 SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(spans)).build()).build(), false);
         registry = new SimpleMeterRegistry();
         metrics = QueueMetricsTest.create(registry, config, store);
-        deliverer = new Deliverer(vertx, config, recording(store), MAPPER, new ClusterVersions(), tracing, metrics);
+        outbox = new ParkedKeyResync(vertx, config, store, readiness, MAPPER);
+        outbox.start();
+        deliverer = new Deliverer(vertx, config, recording(store), MAPPER, new ClusterVersions(), tracing, metrics, outbox);
         worker = new DeliveryWorker(vertx, config, store, readiness, deliverer);
         ingestion = new Ingestion(store, readiness, deliverer, worker, new CutoverRun(), vertx, config, new InMemoryStateStore(Mode.DRAINING_TO_GREEN, java.time.Clock.systemUTC()), tracing, metrics, SPILL_OFF);
         captureMonitor.start();
@@ -242,6 +254,7 @@ class DeliveryTest {
         worker.close();
         captureMonitor.close();
         deliverer.close();
+        outbox.close();
         blueStub.server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         greenStub.server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
@@ -413,7 +426,7 @@ class DeliveryTest {
         SwitchyardConfig config = ConfigTest.map(properties);
         // A store of its own, so the shared worker, which delivers through the traced deliverer, never claims this batch
         InMemoryEventStore own = new InMemoryEventStore(new InMemorySequencer(), Clock.systemUTC());
-        Deliverer plain = new Deliverer(vertx, config, own, MAPPER, new ClusterVersions(), off, metrics);
+        Deliverer plain = new Deliverer(vertx, config, own, MAPPER, new ClusterVersions(), off, metrics, outbox);
         Ingestion untraced = new Ingestion(own, readiness, plain, worker, new CutoverRun(), vertx, config, new InMemoryStateStore(Mode.DRAINING_TO_GREEN, java.time.Clock.systemUTC()), off, metrics, SPILL_OFF);
         greenStub.ready = true;
         await("readiness", () -> readiness.isReady(ClusterName.GREEN));
@@ -795,6 +808,7 @@ class DeliveryTest {
     @Test
     void givesUpABatchAfterTheMaximumRetryTimeAndLetsTheNextOneOfItsUserThrough() throws Exception {
         restart(Map.of("switchyard.delivery.max-retry-time", "300ms"));
+        blueStub.ready = true;
         greenStub.ready = true;
         greenStub.auto = label -> label.equals("a1") ? 500 : 204;
         await("readiness", () -> readiness.isReady(ClusterName.GREEN));
@@ -810,6 +824,11 @@ class DeliveryTest {
                 && l.contains("HTTP 500") && l.endsWith(expected)), LOG_LINES.toString());
         assertEquals(MAPPER.readTree(expected), MAPPER.valueToTree(store.failed(ClusterName.GREEN).get(0).resync()));
         assertEquals(1, count("switchyard.delivery.attempts", "GREEN", "failed"), "a batch given up counts as failed");
+        // R-DLV-20: the source's extension is asked to write outbox entries
+        await("the outbox request", () -> blueStub.resyncBodies.size() == 1);
+        assertEquals(MAPPER.readTree("{\"users\":[],\"sessions\":[{\"id\":\"a1\",\"userId\":\"a\"}],\"outbox\":true}"),
+                MAPPER.readTree(blueStub.resyncBodies.getFirst()));
+        assertTrue(greenStub.resyncBodies.isEmpty());
         assertTrue(greenStub.arrivals.indexOf("a2") > greenStub.arrivals.lastIndexOf("a1"));
     }
 
@@ -877,6 +896,7 @@ class DeliveryTest {
         properties.put("switchyard.queue.memory-size", "150");
         Ingestion spilling = new Ingestion(store, readiness, deliverer, worker, new CutoverRun(), vertx, ConfigTest.map(properties),
                 new InMemoryStateStore(Mode.BLUE, Clock.systemUTC()), tracing, metrics, new SpillDirectory(spillDirectory.toString(), 1L << 30, 1024));
+        blueStub.ready = true;
         greenStub.ready = false;
 
         assertEquals(DeliveryOutcome.QUEUED, get(spilling.ingest(batch(ClusterName.BLUE, "a", "a1"), 100)).outcome());
@@ -887,5 +907,8 @@ class DeliveryTest {
                 && l.contains("for cluster GREEN: the write to the spill failed: ") && l.contains("; to resync, send ") && l.contains("b1")));
         assertEquals(1, count("switchyard.delivery.attempts", "GREEN", "failed"));
         assertEquals(100, store.stats(ClusterName.GREEN).openBytes());
+        // R-DLV-20
+        await("the outbox request", () -> blueStub.resyncBodies.size() == 1);
+        assertTrue(blueStub.resyncBodies.getFirst().contains("b1") && blueStub.resyncBodies.getFirst().contains("\"outbox\":true"));
     }
 }

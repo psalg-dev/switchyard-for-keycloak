@@ -42,6 +42,8 @@ spec:
       value: BLUE
     - name: spi-events-listener--switchyard--proxy-url
       value: https://proxy:9000
+    - name: spi-events-listener--switchyard--peer-url
+      value: https://kc-green:8443
     - name: spi-events-listener--switchyard--secret
       secret:
         name: switchyard-keycloak

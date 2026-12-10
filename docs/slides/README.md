@@ -10,6 +10,9 @@ Their rules for content and style are in the [slides capability](../../.spec/cap
 | [`decision-makers.md`](decision-makers.md) | 13 minutes, plus questions | Those who approve a Keycloak upgrade: risk, effort, fit and evidence |
 | [`slide-types.md`](slide-types.md) | — | Authors: the gallery of slide types, each with when to use it in its notes |
 
+Preview the presentation decks on the [Switchyard website](https://www.switchyard-for-keycloak.org/slides/).
+The website shows the version from the `main` branch.
+
 ## Present a deck
 
 You need Node.js with npm.

@@ -2,16 +2,22 @@
 package org.keycloak.switchyard.spi.capture;
 
 import java.net.http.HttpRequest;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanBuilder;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.context.propagation.TextMapGetter;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.switchyard.common.BatchSummary;
 import org.keycloak.switchyard.common.ClusterName;
@@ -29,6 +35,9 @@ public final class Tracing {
     static final String TRACER = "org.keycloak.switchyard";
     public static final String DISPATCH_SPAN = "switchyard dispatch";
     public static final String APPLY_SPAN = "switchyard apply";
+    public static final String RELAY_SPAN = "switchyard relay";
+    /** The most traces of outbox entries a relay span links to (R-TRC-9). */
+    static final int MAX_LINKS = 10;
 
     static final AttributeKey<String> BATCH_ID = AttributeKey.stringKey("switchyard.batch.id");
     static final AttributeKey<String> REALM = AttributeKey.stringKey("switchyard.realm");
@@ -46,6 +55,37 @@ public final class Tracing {
     static Span startDispatch(KeycloakSession session) {
         return tracer(session).spanBuilder(DISPATCH_SPAN).setSpanKind(SpanKind.CLIENT).setParent(Context.current()).startSpan();
     }
+
+    /**
+     * Starts the span of a batch of the outbox relay, which starts a trace of its own, and links it to the traces of the requests that wrote
+     * the entries, as their W3C trace contexts give them, the first {@link #MAX_LINKS} distinct ones (R-TRC-9).
+     */
+    static Span startRelay(KeycloakSession session, Collection<String> traceparents) {
+        SpanBuilder builder = tracer(session).spanBuilder(RELAY_SPAN).setSpanKind(SpanKind.CLIENT).setNoParent();
+        traceparents.stream().map(Tracing::spanContext).filter(SpanContext::isValid).distinct().limit(MAX_LINKS).forEach(builder::addLink);
+        return builder.startSpan();
+    }
+
+    /** The span context of a W3C {@code traceparent}, invalid when it is missing or malformed. */
+    static SpanContext spanContext(String traceparent) {
+        if (traceparent == null) {
+            return SpanContext.getInvalid();
+        }
+        Context context = W3CTraceContextPropagator.getInstance().extract(Context.root(), traceparent, TRACEPARENT);
+        return Span.fromContext(context).getSpanContext();
+    }
+
+    private static final TextMapGetter<String> TRACEPARENT = new TextMapGetter<>() {
+        @Override
+        public Iterable<String> keys(String carrier) {
+            return List.of("traceparent");
+        }
+
+        @Override
+        public String get(String carrier, String key) {
+            return "traceparent".equals(key) ? carrier : null;
+        }
+    };
 
     /** Starts the apply span as a child of the span that Keycloak's HTTP server continued from the delivery. */
     public static Span startApply(KeycloakSession session) {
@@ -92,6 +132,13 @@ public final class Tracing {
 
     public static void outcome(Span span, String outcome) {
         span.setAttribute(OUTCOME, outcome);
+    }
+
+    /** The W3C {@code traceparent} of the current span, or {@code null} when tracing is off (R-TRC-9). */
+    static String traceparent() {
+        Map<String, String> carrier = new HashMap<>();
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), carrier, Map::put);
+        return carrier.get("traceparent");
     }
 
     /** Adds the W3C {@code traceparent} of the current span; the propagator writes nothing for an invalid span context. */

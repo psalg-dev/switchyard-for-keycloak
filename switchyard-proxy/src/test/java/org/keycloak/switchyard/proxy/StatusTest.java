@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -32,11 +33,14 @@ import org.junit.jupiter.api.Test;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.DeliveryOutcome;
+import org.keycloak.switchyard.common.DirectSendCounts;
+import org.keycloak.switchyard.common.NodeReport;
 import org.keycloak.switchyard.common.SessionLogout;
 import org.keycloak.switchyard.common.SwitchyardBatch;
 import org.keycloak.switchyard.common.SwitchyardItem;
 import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.common.ReadinessMonitor;
+import org.keycloak.switchyard.proxy.ingestion.NodeReports;
 import org.keycloak.switchyard.proxy.queue.InMemoryEventStoreTest;
 import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore;
 import org.keycloak.switchyard.proxy.state.StateStore;
@@ -53,6 +57,9 @@ class StatusTest {
 
     @Inject
     StateStore modes;
+
+    @Inject
+    NodeReports nodeReports;
 
     @Inject
     ObjectMapper mapper;
@@ -195,6 +202,124 @@ class StatusTest {
         assertTrue(root.get("targets").get("BLUE").has("pending"));
     }
 
+    // R-STA-28
+    @Test
+    void showsTheOutboxCountsAndTheAgeOfTheOldestEntry() {
+        long created = System.currentTimeMillis() - 5_000;
+        blue.outbox = ",\"outbox\":{\"pending\":2,\"deadLetters\":1,\"oldestCreatedAt\":" + created + "}";
+        try {
+            JsonNode outbox = await("the outbox counts").pollInterval(Duration.ofMillis(20))
+                    .until(() -> status(), r -> r != null && r.get("targets").get("BLUE").get("capture").has("outbox"))
+                    .get("targets").get("BLUE").get("capture").get("outbox");
+            assertEquals(2, outbox.get("pending").asLong());
+            assertEquals(1, outbox.get("deadLetters").asLong());
+            assertTrue(outbox.get("oldestAgeMillis").asLong() >= 5_000);
+        } finally {
+            resetBlueOutbox();
+        }
+    }
+
+    private JsonNode awaitOutbox(ClusterName cluster, String state) {
+        return await("outbox state " + state).pollInterval(Duration.ofMillis(20))
+                .until(() -> status().get("targets").get(cluster.name()), t -> state.equals(t.get("capture").get("outboxState").asText()));
+    }
+
+    /** The proxy keeps the last report, so a later test must not find the counts of this one. */
+    private void resetBlueOutbox() {
+        blue.outbox = "";
+        awaitOutbox(ClusterName.BLUE, "UNAVAILABLE");
+    }
+
+    private String page() throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + managementPort + "/")).build(), HttpResponse.BodyHandlers.ofString()).body();
+    }
+
+    private static String pageRow(String body, String cluster) {
+        int from = body.indexOf("<th>Pending outbox entries</th>");
+        int start = body.indexOf("<tr><td>" + cluster + "</td>", from);
+        return body.substring(start, body.indexOf("</tr>", start));
+    }
+
+    // R-STA-8, R-STA-31, R-STA-33
+    @Test
+    void anOutboxWithEntriesOrDeadLettersGivesItsOwnCodesAndTheSameVerdictOnThePage() throws Exception {
+        try {
+            blue.outbox = ",\"outbox\":{\"pending\":0,\"deadLetters\":0}";
+            JsonNode empty = awaitOutbox(ClusterName.BLUE, "REPORTED");
+            assertEquals(0, empty.get("capture").get("outbox").get("pending").asLong());
+            assertFalse(strings(empty.get("codes")).contains("OUTBOX_PENDING") || strings(empty.get("codes")).contains("OUTBOX_DEAD_LETTERS"));
+            assertTrue(pageRow(page(), "BLUE").matches("(?s).*<td>0</td><td>0</td><td>none</td>.*"), pageRow(page(), "BLUE"));
+
+            long created = System.currentTimeMillis() - 5_000;
+            blue.outbox = ",\"outbox\":{\"pending\":2,\"deadLetters\":0,\"oldestCreatedAt\":" + created + "}";
+            JsonNode pending = await("pending entries").pollInterval(Duration.ofMillis(20))
+                    .until(() -> status().get("targets").get("BLUE"), t -> strings(t.get("codes")).contains("OUTBOX_PENDING"));
+            assertFalse(strings(pending.get("codes")).contains("OUTBOX_DEAD_LETTERS"));
+            assertEquals("ATTENTION", pending.get("verdict").asText());
+            assertTrue(pageRow(page(), "BLUE").matches("(?s).*<td>2</td><td>0</td><td>[5-9] s</td>.*"), pageRow(page(), "BLUE"));
+            assertTrue(page().contains("<strong class=\"Attention\">Attention</strong>: 2 entries pending in the outbox"), page());
+
+            blue.outbox = ",\"outbox\":{\"pending\":2,\"deadLetters\":1,\"oldestCreatedAt\":" + created + "}";
+            JsonNode dead = await("dead letters").pollInterval(Duration.ofMillis(20))
+                    .until(() -> status().get("targets").get("BLUE"), t -> strings(t.get("codes")).contains("OUTBOX_DEAD_LETTERS"));
+            assertTrue(strings(dead.get("codes")).contains("OUTBOX_PENDING"), "both conditions stay in the JSON");
+            assertEquals("PROBLEM", dead.get("verdict").asText());
+            assertTrue(page().contains("<strong class=\"Problem\">Problem</strong>: 1 dead letter in the outbox"), page());
+            assertFalse(page().contains("secret"), "the page shows counts only");
+        } finally {
+            resetBlueOutbox();
+        }
+    }
+
+    // R-STA-31
+    @Test
+    void aClusterWithoutCountsIsUnavailableNotEmptyAndRaisesNoOutboxCode() throws Exception {
+        blue.outbox = "";
+        JsonNode unavailable = awaitOutbox(ClusterName.BLUE, "UNAVAILABLE");
+        assertFalse(unavailable.get("capture").has("outbox"));
+        assertFalse(strings(unavailable.get("codes")).contains("OUTBOX_PENDING"));
+        assertTrue(pageRow(page(), "BLUE").matches("(?s).*<td>unavailable</td><td>unavailable</td><td>unavailable</td>.*"), pageRow(page(), "BLUE"));
+    }
+
+    // R-STA-34
+    @Test
+    void showsTheObservedDirectTotalsPerSourceClusterAndWhyTheyAreIncomplete() throws Exception {
+        var incarnation = UUID.randomUUID();
+        JsonNode initial = status().get("targets");
+        long before = directTotal(initial.get("GREEN"), "live", "acknowledged");
+        long blueBefore = directTotal(initial.get("BLUE"), "live", "acknowledged");
+        nodeReports.put(directReport("secret-node-name", incarnation, 1, 2));
+        nodeReports.put(directReport("secret-node-name", incarnation, 2, 5));
+        nodeReports.put(new NodeReport(ClusterName.GREEN, "old-node", CaptureState.RECORDING, 3_600_000L, null, null, List.of(),
+                new NodeReport.Facts("1.0.0", "26.6.4", "key", 300L, Map.of(), List.of()), 1));
+
+        var response = get("Bearer test-secret-at-least-32-bytes-long");
+        JsonNode green = mapper.readTree(response.body()).get("targets").get("GREEN").get("directSends");
+        assertEquals(before + 3, directTotal(mapper.readTree(response.body()).get("targets").get("GREEN"), "live", "acknowledged"));
+        assertEquals(12, green.get("counts").size());
+        assertFalse(green.get("complete").asBoolean());
+        assertTrue(green.get("incomplete").toString().contains("UNSUPPORTED_NODES"));
+        assertFalse(green.get("incomplete").toString().contains("CHECKPOINT_LIMIT"));
+        assertFalse(response.body().contains(incarnation.toString()), "the status never shows an incarnation");
+        assertEquals(blueBefore, directTotal(mapper.readTree(response.body()).get("targets").get("BLUE"), "live", "acknowledged"), "the other cluster has its own totals");
+    }
+
+    private NodeReport directReport(String node, UUID incarnation, long sequence, long live) {
+        return new NodeReport(ClusterName.GREEN, node, CaptureState.RECORDING, 3_600_000L, null, null, List.of(),
+                new NodeReport.Facts("1.0.0", "26.6.4", "key", 300L, Map.of(), List.of()), 1)
+                .withDirectSends(new DirectSendCounts(incarnation, sequence,
+                        List.of(new DirectSendCounts.Count(DirectSendCounts.Origin.LIVE, DirectSendCounts.Outcome.ACKNOWLEDGED, live))));
+    }
+
+    private static long directTotal(JsonNode target, String origin, String outcome) {
+        for (JsonNode count : target.get("directSends").get("counts")) {
+            if (origin.equals(count.get("origin").asText()) && outcome.equals(count.get("outcome").asText())) {
+                return count.get("attempts").asLong();
+            }
+        }
+        throw new AssertionError("no count for " + origin + " " + outcome);
+    }
+
     @Test
     void showsTheCapturReportsAndTheDesiredState() {
         JsonNode root = await("a capture report").pollInterval(Duration.ofMillis(20))
@@ -205,10 +330,12 @@ class StatusTest {
         assertTrue(capture.get("stored").asBoolean());
         assertEquals(5, capture.get("ageMillis").asLong());
         assertEquals(60000, capture.get("refreshIntervalMillis").asLong());
+        assertFalse(capture.has("outbox"), "a cluster without an outbox reports none");
 
         JsonNode silent = root.get("targets").get("GREEN").get("capture");
         assertFalse(silent.get("reachable").asBoolean());
-        assertEquals(1, silent.size());
+        assertEquals("UNAVAILABLE", silent.get("outboxState").asText());
+        assertEquals(2, silent.size());
         assertTrue(root.path("capture").isMissingNode(), "the desired state is unknown while a cluster is silent and none records");
     }
 

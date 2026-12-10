@@ -29,17 +29,20 @@ import org.keycloak.models.KeycloakTransactionManager;
 import org.keycloak.models.cache.infinispan.ClearCacheEvent;
 import org.keycloak.storage.configuration.ServerConfigStorageProvider;
 import org.keycloak.switchyard.common.CaptureReport;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.spi.capture.CaptureContext;
 import org.keycloak.switchyard.spi.capture.CaptureSwitch;
 import org.keycloak.switchyard.spi.capture.Dispatcher;
+import org.keycloak.switchyard.spi.capture.Guard;
+import org.keycloak.switchyard.spi.outbox.NoOutbox;
 
 /**
- * The capture record's format, the default without a record, the options, and the gate that keeps a sleeping node from capturing
- * (R-CAP-1 … R-CAP-5, R-CFG-7, D-75).
+ * The capture record's format and route, the default without a record, the options, and the gate that keeps a sleeping node from capturing
+ * (R-CAP-1 … R-CAP-5, R-SPI-92, R-CFG-7, D-75).
  */
-class CaptureStateTest {
+class CaptureSwitchTest {
 
     private static final Map<String, String> REQUIRED = Map.of("cluster", "blue", "proxy-url", "https://proxy:9000",
             "secret", "a-shared-secret-of-at-least-32-bytes", "encryption-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
@@ -58,12 +61,13 @@ class CaptureStateTest {
 
     @Test
     void withoutARecordTheNodeUsesItsDefault() {
-        CaptureSwitch capture = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow()).capture();
+        CaptureSwitch capture = dispatcher().capture();
         capture.read(session());
         assertFalse(capture.recording(), "a new installation sleeps until an operator wakes it");
         CaptureReport report = capture.report();
         assertEquals(ClusterName.BLUE, report.cluster());
         assertEquals(CaptureState.SLEEPING, report.record().state());
+        assertEquals(CaptureRoute.PROXY, report.record().route());
         assertFalse(report.stored());
         assertNull(report.record().storedAt());
         assertNull(report.ageMillis());
@@ -72,14 +76,15 @@ class CaptureStateTest {
 
     @Test
     void storedRecordIsActedOnAfterTheCommitAndNotifiesTheCluster() throws Exception {
-        CaptureSwitch capture = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow()).capture();
+        CaptureSwitch capture = dispatcher().capture();
         CaptureReport report = capture.store(session(), CaptureState.RECORDING);
         assertTrue(report.stored());
         assertEquals(CaptureState.RECORDING, report.record().state());
         var stored = new ObjectMapper().readTree(serverConfig.get(CaptureSwitch.KEY));
         assertEquals("RECORDING", stored.get("state").asText());
         assertEquals(report.record().storedAt(), stored.get("storedAt").asLong());
-        assertEquals(2, stored.size(), "the state and when it was stored, nothing else");
+        assertEquals("proxy", stored.get("route").asText());
+        assertEquals(3, stored.size(), "the state, route and when it was stored");
         assertFalse(capture.recording(), "not before the commit");
         assertTrue(notified.isEmpty());
 
@@ -96,7 +101,7 @@ class CaptureStateTest {
 
     @Test
     void rolledBackRecordChangesNothing() {
-        CaptureSwitch capture = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow()).capture();
+        CaptureSwitch capture = dispatcher().capture();
         capture.store(session(), CaptureState.RECORDING);
         afterCompletion.forEach(KeycloakTransaction::rollback);
         assertFalse(capture.recording());
@@ -105,7 +110,7 @@ class CaptureStateTest {
 
     @Test
     void readFollowsTheRecordAndKeepsTheStateIfItCannotBeRead() {
-        CaptureSwitch capture = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow()).capture();
+        CaptureSwitch capture = dispatcher().capture();
         serverConfig.put(CaptureSwitch.KEY, "{\"state\":\"RECORDING\",\"storedAt\":1}");
         capture.read(session());
         assertTrue(capture.recording());
@@ -123,7 +128,7 @@ class CaptureStateTest {
     /** R-CAP-1: sleeping removes the record, also a SLEEPING record of an earlier release, and needs no change without a record. */
     @Test
     void sleepingRemovesTheRecord() {
-        CaptureSwitch capture = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow()).capture();
+        CaptureSwitch capture = dispatcher().capture();
         capture.store(session(), CaptureState.SLEEPING);
         assertTrue(afterCompletion.isEmpty(), "nothing to remove");
 
@@ -147,8 +152,50 @@ class CaptureStateTest {
     }
 
     @Test
+    void localCaptureReportDoesNotCacheOutboxCounts() {
+        CaptureSwitch capture = dispatcher().capture();
+        assertNull(capture.report().outbox(), "the current outbox count is read for the capture request");
+    }
+
+    @Test
+    void routeChangeIsStoredAndAppliedAfterCommitEvenWhenTheStateStaysRecording() throws Exception {
+        serverConfig.put(CaptureSwitch.KEY, "{\"state\":\"RECORDING\",\"storedAt\":1}");
+        CaptureSwitch capture = dispatcher().capture();
+        capture.read(session());
+        List<CaptureRoute> changes = new ArrayList<>();
+        capture.onChange(() -> changes.add(capture.route()));
+
+        CaptureReport changed = capture.store(session(), CaptureState.RECORDING, CaptureRoute.DIRECT);
+        assertEquals(CaptureRoute.PROXY, capture.route(), "the node keeps using its current route until the transaction commits");
+        assertEquals(CaptureRoute.DIRECT, changed.record().route());
+        assertEquals("direct", new ObjectMapper().readTree(serverConfig.get(CaptureSwitch.KEY)).get("route").asText());
+        assertTrue(changes.isEmpty());
+
+        afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(CaptureRoute.DIRECT, capture.route());
+        assertEquals(List.of(CaptureRoute.DIRECT), changes);
+        assertEquals(List.of(CaptureSwitch.TASK_KEY), notified);
+
+        afterCompletion.clear();
+        capture.store(session(), CaptureState.RECORDING);
+        assertEquals(CaptureRoute.DIRECT, capture.route(), "a state update preserves the route already stored");
+        assertTrue(afterCompletion.isEmpty(), "the unchanged state and route are not stored again");
+    }
+
+    @Test
+    void readingAnOlderRecordDefaultsItsRouteToProxy() {
+        serverConfig.put(CaptureSwitch.KEY, "{\"state\":\"RECORDING\",\"storedAt\":1}");
+        CaptureSwitch capture = dispatcher().capture();
+
+        capture.read(session());
+
+        assertEquals(CaptureRoute.PROXY, capture.route());
+        assertEquals(CaptureRoute.PROXY, capture.report().record().route());
+    }
+
+    @Test
     void sleepingNodeReturnsAtOnceFromEveryCaptureEntryPoint() {
-        Dispatcher dispatcher = new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow());
+        Dispatcher dispatcher = dispatcher();
         // any call on the session fails, so the capture must not touch it
         KeycloakSession untouched = stub(KeycloakSession.class, Map.of());
         Event login = new Event();
@@ -210,5 +257,10 @@ class CaptureStateTest {
             Object result = handler.handle(args);
             return method.getReturnType() == void.class ? null : result;
         }));
+    }
+
+    /** Without an outbox: the tests' sessions have no database, and {@code JpaOutboxTest} covers the purge at {@code SLEEPING}. */
+    private static Dispatcher dispatcher() {
+        return new Dispatcher(SwitchyardConfig.read(REQUIRED::get).orElseThrow(), new Guard(), NoOutbox.INSTANCE);
     }
 }

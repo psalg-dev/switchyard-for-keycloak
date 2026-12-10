@@ -5,7 +5,7 @@ Status: living; moved from the specs 009, 015, 018 and 023 (`D-278`).
 This is the current contract of what Switchyard checks before it is trusted with traffic, and of the log lines that protect it: the preflight check with its verdicts, its codes and the facts that a cluster's database holds, the checks that block a wake or a cutover, the audit lines and the failed authentication, the rate-limited and escaped log lines of refused and unknown writes and of a cluster behind its spill, and the SAML coverage of the hardening.
 Its code home is the proxy's `Preflight` (the checks and their codes), `NodeReports` (the per-node facts), `ManagementRoutes` (the refusals that the blocking checks cause and the audit lines), `RateLimitedLog`, `BearerCaller`, `WriteGate` and `WriteStats` (the lines about refused and unknown writes) and `InMemoryEventStore` (the lines of a cluster behind its spill) in `switchyard-proxy`; the extension's preflight endpoint in `ApplyResource`, with `DatabaseFactsReader`, its line about a failed authentication and `RateLimit` in `switchyard-spi`; and `DatabaseFacts`, `NodeReport` and `LogValues` in `switchyard-common` ([code map](../../docs/development/code-map.md)).
 The [threat model](../../docs/threat-model.md) holds the threats these requirements mitigate, chiefly `TM-7` (abuse of the management interface), `TM-13` (credential material in logs and status), `TM-17` (the status page without credentials) and `TM-22` (what a refused write tells its caller).
-It collects the preflight requirements (`R-PRE-*`) and the logging requirements (`R-LOG-*`) of [009](../specs/009-hardening/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [023](../specs/023-review-findings/spec.md) and [024](../specs/024-security-review/spec.md), as they hold now, and `R-SML-1` and `R-SML-2` of 009.
+It collects the preflight requirements (`R-PRE-*`) and the logging requirements (`R-LOG-*`) of [009](../specs/009-hardening/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [023](../specs/023-review-findings/spec.md), [024](../specs/024-security-review/spec.md) and [026](../specs/026-durable-replication/spec.md), as they hold now, and `R-SML-1` and `R-SML-2` of 009.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-PRE-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -58,11 +58,16 @@ Out of scope:
 - **R-PRE-8** WHEN the extension receives an authenticated `GET` on its preflight endpoint, THE extension SHALL answer with the facts of `R-PRE-7` that its database holds, read-only; IF the request has a missing or wrong secret, THEN it SHALL answer `401` (`C-11`).
 - **R-PRE-9** THE preflight check SHALL warn about a cluster whose dispatch timeout does not exceed the proxy's forward timeout, which the closing and entry steps need, naming the setting to raise.
   Why not against the round trips: the proxy cannot measure the way from a node to itself without the clocks' offset in it; the operations guide covers the round trip (`R-DOC-35`).
-- **R-PRE-17** WHEN a node's report shows that its clock differs from the proxy's by more than 2 seconds, plus half the time the proxy took to receive the report, THE proxy SHALL refuse to wake capture and to start a cutover with `409` and the code `CLOCK_DIFFERS`, naming the nodes and their offsets, and the status and its advice SHALL show the nodes; the preflight check SHALL use the same tolerance (`R-PRE-3`).
+- **R-PRE-17** WHEN two reports in a row of a node, received at least 5 seconds apart, show that its clock differs from the proxy's by more than 2 seconds, plus half the time the proxy took to receive each, THE proxy SHALL refuse to wake capture and to start a cutover with `409` and the code `CLOCK_DIFFERS`, naming the nodes and their offsets, and the status and its advice SHALL show the nodes; a single such report SHALL only warn; the preflight check SHALL use the same rule (`R-PRE-3`).
+  (As restated by 026; the 023 text refused on a single report.)
+  Why two reports in a row (`D-307`): a report that waited for a stalled proxy, which the proxy reads only once it runs again, looks like a clock difference until the node's next report, up to a minute; the next report tells a delay from a clock that differs; reports that queued up during a longer stall arrive together, within less than the node's report timeout of 5 seconds, and count as one.
+  Rejected: an answer that asks the node to report again, which a node that gave up on the stalled report never reads; a quicker retry of a failed report, which changes the node for a case that is rare outside tests.
+  Revisit: if a real clock difference must refuse sooner than one report interval.
   Why: the apply's deadline (`R-DLV-18`) needs the clocks to agree within its margin of 5 seconds; a gate at 2 seconds leaves room for drift between two reports (user input).
   Why it blocks, as a version mismatch does, while the other checks still block nothing (`D-276`, amending `DV-2`): the fence of `D-265` holds only while the clocks agree within its 5 seconds, and a refusal before the migration is cheaper than failed batches during it; 2 seconds leave 3 for drift between two reports, which NTP keeps far below.
   Rejected: marking the node or its cluster not ready, as it would stop the deliveries to a cluster that is otherwise healthy, and the target's `503` already refuses each late batch.
   Revisit: if operators report refusals on clocks that NTP keeps in sync, such as on virtual machines that pause.
+- **R-PRE-18** THE preflight check SHALL report whether each cluster writes outbox entries or only logs, by its Keycloak version, and, when the direct route is chosen, the clock difference between the nodes of the two clusters, failing when it exceeds half of the apply window.
 
 ### Preflight check: workflows (extension, proxy)
 
@@ -157,6 +162,8 @@ Those that do are under their requirement.
 | `R-LOG-8` | `WriteGateTest` (the same reference for the same rule and another for another rule, the reference in the log line, the line at `DEBUG` per refusal) |
 | `R-LOG-9` | `BehindSpillTest` (the log lines), `InMemoryEventStoreTest` (`USER_DELETE` rules) |
 | `R-SML-1`, `R-SML-2` | `SamlIT` |
+| `R-PRE-17` (026) | `PreflightTest`, `OutboxIT`, `SamlIT` |
+| `R-PRE-18` | `PreflightTest` |
 
 ## History
 
@@ -165,3 +172,4 @@ Those that do are under their requirement.
 - [018](../specs/018-queue-spill/spec.md) added the spill's space check (`R-PRE-16`, `D-234`) and the lines of a cluster behind its spill (`R-LOG-9`).
 - [023](../specs/023-review-findings/spec.md) added the clock gate (`R-PRE-17`, `D-276`), amending `DV-2`.
 - [024](../specs/024-security-review/spec.md) restated `R-LOG-1` for the clearing of the failed batches.
+- [026](../specs/026-durable-replication/spec.md) added the outbox and the clock difference of the direct route to the preflight check (`R-PRE-18`), and restated `R-PRE-17` to count two reports in a row, with `D-307`.

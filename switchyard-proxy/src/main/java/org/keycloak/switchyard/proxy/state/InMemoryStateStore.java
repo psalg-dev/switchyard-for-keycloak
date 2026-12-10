@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.Mode;
@@ -66,6 +67,11 @@ public final class InMemoryStateStore implements StateStore {
     @Override
     public synchronized void setCapture(CaptureState next, String source, String by, String rulesHash) {
         state.set(state.get().withCapture(Objects.requireNonNull(next), clock.instant(), source, by, rulesHash));
+    }
+
+    @Override
+    public synchronized void setRoute(CaptureRoute next) {
+        state.set(state.get().withRoute(Objects.requireNonNull(next)));
     }
 
     @Override

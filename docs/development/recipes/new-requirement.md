@@ -3,6 +3,8 @@
 Read this page before you add, restate or withdraw a requirement, a decision, an assumption, a limitation or a follow-up.
 [CONTRIBUTING.md](../../../CONTRIBUTING.md#how-a-change-flows) explains the flow from spec to plan to tasks.
 
+The [templates](../../../.spec/templates/) hold the skeletons of a feature's `spec.md`, `plan.md` and `tasks.md` and of a capability file; copy them into the new place and fill them in.
+
 1. **Next ID**: run `java .github/scripts/CheckIds.java`; it prints the next free number of each prefix, counting retired and withdrawn IDs, which are never reused.
 2. **Where it goes**:
    - a requirement (`R-*`) and an assumption (`A-*`) into the feature's `spec.md`, as an EARS sentence for a requirement;

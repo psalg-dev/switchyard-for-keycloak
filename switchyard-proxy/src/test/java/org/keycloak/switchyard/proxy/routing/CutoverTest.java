@@ -88,6 +88,7 @@ class CutoverTest {
         volatile boolean ready;
         volatile Promise<Void> gate;
         volatile CaptureState capture = CaptureState.RECORDING;
+        volatile String outbox = "";
         volatile boolean acceptsCapture = true;
         volatile Promise<Void> preflightGate;
         volatile Runnable onPreflight;
@@ -121,7 +122,7 @@ class CutoverTest {
                         }
                         request.response().putHeader("Content-Type", "application/json").end(
                                 "{\"cluster\":\"" + this.name + "\",\"record\":{\"state\":\"" + capture + "\",\"storedAt\":1},"
-                                        + "\"stored\":true,\"ageMillis\":5,\"refreshIntervalMillis\":60000}");
+                                        + "\"stored\":true,\"ageMillis\":5,\"refreshIntervalMillis\":60000" + outbox + "}");
                         return;
                     }
                     Promise<Void> g = gate;
@@ -804,6 +805,49 @@ class CutoverTest {
         assertEquals(200, cutover(Mode.BLUE).statusCode());
     }
 
+    // R-PRX-112: the refusal names the cluster, the counts and the calls; a report without an outbox, as on Keycloak 26.6, blocks nothing
+    @Test
+    void rejectsTheStartOfACutoverWhileAnOutboxHasAnEntryAndAcceptsItOnceItIsEmpty() throws Exception {
+        setReady(true, true);
+        setMode(Mode.BLUE);
+        try {
+            STUBS.get(ClusterName.BLUE).outbox = ",\"outbox\":{\"pending\":0,\"deadLetters\":0}";
+            await(() -> captures.observed(ClusterName.BLUE).outbox() != null && !captures.observed(ClusterName.BLUE).outboxNotEmpty());
+            STUBS.get(ClusterName.BLUE).outbox = ",\"outbox\":{\"pending\":0,\"deadLetters\":1,\"oldestCreatedAt\":1}";
+            assertFalse(captures.observed(ClusterName.BLUE).outboxNotEmpty(), "the observed report is still empty before the cutover request");
+            Refusals.assertRefusal(cutover(Mode.GREEN), 409, StatusCode.OUTBOX_NOT_EMPTY, "the outbox of cluster BLUE has 0 pending entries and 1 dead letter",
+                    "POST /admin/realms/<realm>/switchyard/outbox/requeue");
+            assertEquals(Mode.BLUE, modes.current().mode());
+
+            STUBS.get(ClusterName.BLUE).outbox = ",\"outbox\":{\"pending\":0,\"deadLetters\":0}";
+            assertEquals(200, cutover(Mode.GREEN).statusCode());
+        } finally {
+            STUBS.get(ClusterName.BLUE).outbox = "";
+        }
+    }
+
+    // R-PRX-112: entries that arise during the drain, pending or dead, do not extend the closing step
+    @Test
+    void theClosingStepDoesNotWaitForOutboxEntriesThatArisedDuringTheDrain() throws Exception {
+        for (String outbox : List.of(",\"outbox\":{\"pending\":1,\"deadLetters\":0,\"oldestCreatedAt\":1}",
+                ",\"outbox\":{\"pending\":0,\"deadLetters\":1,\"oldestCreatedAt\":1}")) {
+            setReady(true, true);
+            setMode(Mode.BLUE);
+            try {
+                assertEquals(200, cutover(Mode.GREEN, "1h").statusCode());
+                STUBS.get(ClusterName.BLUE).outbox = outbox;
+                await(() -> captures.observed(ClusterName.BLUE).outboxNotEmpty());
+                assertTrue(modes.moveDrainDeadline(Mode.DRAINING_TO_GREEN, Instant.now().minusSeconds(1), "test", "test"));
+                await(() -> modes.current().mode() == Mode.GREEN);
+                assertTrue(captures.observed(ClusterName.BLUE).outboxNotEmpty());
+            } finally {
+                STUBS.get(ClusterName.BLUE).outbox = "";
+                setReady(true, true);
+                setMode(Mode.BLUE);
+            }
+        }
+    }
+
     private void report(String node, long sentAt) {
         nodeReports.put(new NodeReport(ClusterName.GREEN, node, CaptureState.RECORDING, 3_600_000L, "cutover-kc", new NodeReport.View("v1", List.of("cutover-a", "cutover-b")),
                 List.of(), new NodeReport.Facts(proxyVersion, "26.6.4", "key", 300L, Map.of(), List.of()), sentAt));
@@ -828,6 +872,9 @@ class CutoverTest {
         setMode(Mode.BLUE);
         report("cutover-a", System.currentTimeMillis());
         report("cutover-b", System.currentTimeMillis());
+        report("cutover-skewed", System.currentTimeMillis() - 10_000);
+        var first = nodeReports.reports(ClusterName.GREEN).stream().filter(entry -> entry.report().nodeName().equals("cutover-skewed")).findFirst().orElseThrow();
+        Awaitility.await().pollInterval(Duration.ofMillis(100)).until(() -> Instant.now().isAfter(first.receivedAt().plusSeconds(5)));
         report("cutover-skewed", System.currentTimeMillis() - 10_000);
         Refusals.assertRefusal(cutover(Mode.GREEN), 409, StatusCode.CLOCK_DIFFERS, "cutover-skewed", "synchronize the clocks");
         assertEquals(Mode.BLUE, modes.current().mode());

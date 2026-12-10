@@ -105,6 +105,14 @@ It fails a job whose tool is missing rather than skipping it, and writes each jo
 CI downloads lychee, actionlint and minikube at the versions and checksums in `.github/tools.env`, and installs zizmor and podman-compose at their versions there.
 A weekly workflow opens an issue when one of them has a release that is a week old; update the version and its checksum together.
 
+## Website deployment
+
+The [website](https://www.switchyard-for-keycloak.org/) builds the logos and slide decks from this repository.
+A push to `main` that changes `docs/logo/`, `docs/slides/` or the website workflow requests a new Netlify build.
+To set it up, create a build hook for the website in Netlify and store its full URL as the `NETLIFY_BUILD_HOOK` GitHub Actions repository secret.
+The [Website workflow](https://github.com/ahus1/switchyard-for-keycloak/actions/workflows/website.yml) shows whether the request succeeded; Netlify shows whether the build and deployment succeeded.
+The website's `SWITCHYARD_REF` setting determines which ref it fetches: it defaults to `main`, but a pinned tag stays pinned.
+
 ## Pull requests
 
 - Link the issue the pull request closes, and the spec it implements or changes.

@@ -17,12 +17,14 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.services.resources.admin.fgap.AdminPermissionEvaluator;
 import org.keycloak.switchyard.common.ResyncRequest;
+import org.keycloak.switchyard.spi.SwitchyardMetrics;
 import org.keycloak.switchyard.spi.capture.Dispatcher;
 import org.keycloak.switchyard.spi.capture.Resync;
 
 /**
  * {@code POST /admin/realms/{realm}/switchyard/resync}: sends the current state of the named users and sessions (R-RSY-1 … R-RSY-4);
- * the proxy's resync of parked keys shares its handling through {@link #handle} (R-RSY-8).
+ * the proxy's resync of parked keys shares its handling through {@link #handle} (R-RSY-8); {@code outbox} holds the administrator's calls on
+ * the outbox (R-APL-33).
  */
 public final class ResyncResource {
 
@@ -51,11 +53,23 @@ public final class ResyncResource {
         return handle(session, realm, dispatcher, maxEntries, body, false);
     }
 
+    /** The administrator's calls on the outbox of the node's cluster (R-APL-33). */
+    @Path("outbox")
+    public OutboxResource outbox() {
+        return new OutboxResource(session, realm, auth, dispatcher.map(Dispatcher::outbox), dispatcher.map(Dispatcher::metrics).orElse(SwitchyardMetrics.NONE));
+    }
+
     /**
      * Sends the current state that the body names, for the administrator's endpoint and for the proxy's (R-RSY-1, R-RSY-8).
      * For the proxy, a request over the maximum answers {@code 400} with the code {@code too_many} and the maximum, so it can send smaller ones (D-228).
      */
     public static Response handle(KeycloakSession session, RealmModel realm, Optional<Dispatcher> dispatcher, int maxEntries, byte[] body, boolean proxy) {
+        Resync.Outcome outcome = outcome(session, realm, dispatcher, maxEntries, body, proxy);
+        return Response.status(outcome.status()).type(outcome.contentType()).entity(outcome.body()).build();
+    }
+
+    /** The proxy's flag {@code outbox} writes outbox entries instead, on Keycloak 26.7 and later; on 26.6 the request is sent (R-RSY-11). */
+    static Resync.Outcome outcome(KeycloakSession session, RealmModel realm, Optional<Dispatcher> dispatcher, int maxEntries, byte[] body, boolean proxy) {
         if (dispatcher.isEmpty()) {
             return error(503, "not_configured", "switchyard is not configured on this node");
         }
@@ -76,17 +90,19 @@ public final class ResyncResource {
         if (problem != null) {
             return error(400, "invalid_request", problem);
         }
-        Resync.Outcome outcome = Resync.send(session, realm, dispatcher.get(), request);
-        return Response.status(outcome.status()).type(outcome.contentType()).entity(outcome.body()).build();
+        if (proxy && Boolean.TRUE.equals(request.outbox()) && dispatcher.get().outbox().durable()) {
+            return Resync.outbox(session, realm, dispatcher.get(), request);
+        }
+        return Resync.send(session, realm, dispatcher.get(), request);
     }
 
-    private static Response error(int status, String error, String reason) {
+    private static Resync.Outcome error(int status, String error, String reason) {
         return json(status, Map.of("error", error, "reason", reason));
     }
 
-    private static Response json(int status, Map<String, Object> body) {
+    private static Resync.Outcome json(int status, Map<String, Object> body) {
         try {
-            return Response.status(status).type(MediaType.APPLICATION_JSON).entity(MAPPER.writeValueAsString(body)).build();
+            return new Resync.Outcome(status, MediaType.APPLICATION_JSON, MAPPER.writeValueAsString(body));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }

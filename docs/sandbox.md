@@ -2,6 +2,7 @@
 
 This guide is for contributors who change Switchyard, and for anyone who wants to try or show it from a checkout: one command starts Switchyard with two Keycloak clusters on your machine, so you can log in with a browser, switch modes, watch the queue and roll back.
 Unlike production, where Switchyard starts asleep, the sandbox starts recording, so every change reaches `GREEN` from the start.
+Its nodes report every 10 seconds so the status page updates quickly, and a node that stops reporting becomes silent after about 20 seconds.
 It uses the same container environment as the end-to-end tests (`SwitchyardEnvironment` in `switchyard-e2e`).
 
 ## Prerequisites
@@ -75,6 +76,7 @@ flowchart LR
 
     proxy <--> blueKc
     proxy <--> greenKc
+    blueKc <-. "direct route" .-> greenKc
     blueKc --> ldap[("LDAP directory")]
     greenKc --> ldap
     blueDb -. "green: clone" .-> greenDb
@@ -82,7 +84,7 @@ flowchart LR
 
 All containers run on a private network; only the ports in the table are mapped to `localhost`, including the admin consoles of `BLUE` and `GREEN`, which the diagram leaves out.
 Both clusters reach the same LDAP directory, as an operator keeps it for the migration window.
-The proxy routes the browser's traffic and carries the batches between the clusters; every component sends its traces to Jaeger.
+The proxy routes the browser's traffic and carries the batches between the clusters, unless you choose the direct route, where the clusters send them to each other; every component sends its traces to Jaeger.
 
 Commands in the sandbox console:
 
@@ -120,8 +122,13 @@ Set `SANDBOX_CACERT` to the path of a certificate authority file when the proxy'
 - `dev/sleep.sh` puts Switchyard to sleep, and `dev/wake.sh` wakes it; both print what each cluster reports.
   The proxy refuses with `409` while the mode is draining.
 - `dev/capture.sh <state>` sets the capture state of both clusters, `RECORDING` or `SLEEPING`, as `dev/wake.sh` and `dev/sleep.sh` do.
+- `dev/route.sh <direct|proxy>` chooses the route of replication through the proxy: `proxy`, the default, or `direct`, where the nodes send to the other cluster without the proxy.
+  The proxy accepts `direct` only while both clusters are ready and every node reaches the other cluster; otherwise it refuses with `409`, `ROUTE_NOT_READY` and the nodes that do not.
+  `dev/status.sh` shows the chosen `route` and the route of each node.
 - `dev/purge.sh <cluster>` purges the batches queued for `BLUE` or `GREEN`; purge only as the [operations guide](operations.md#purge-the-queue-of-a-cluster-that-will-not-return) says, for example for a `GREEN` that is down before you type `rebuild-green`.
   The proxy refuses with `409` while the mode is draining, for the cluster that the mode routes to, and for a cluster that is ready.
+- `dev/outbox.sh <cluster> list|requeue|remove [id...]` lists, requeues or removes the [outbox entries](reference.md#endpoints-of-the-extension) of `BLUE` or `GREEN` in the sandbox's realm, logging in as the sandbox's administrator; without IDs, `requeue` and `remove` take every dead letter, and `OUTBOX_REALM` names another realm.
+  Keycloak 26.6 has no outbox table, so the calls answer `409` with `no_outbox` there.
 - `dev/reload-rules.sh` reloads the proxy's rules file, `dev/.generated/rules/switchyard-rules.yaml`, after you edit it; the [operations guide](operations.md) describes the rules, which classify writes to the endpoints of your own extensions as open or frozen while Switchyard records.
   The sandbox writes the file from a commented example with no active rules when it is missing, and keeps your edits across restarts.
   When the proxy refuses the file, the script prints the rule and the error and exits with an error, and the rules in use stay.
@@ -146,6 +153,33 @@ A browser keeps a login to only one admin console at a time, since both are on `
 8. Sign out in the account console; after delivery, the session also disappears from `GREEN`'s admin console.
 9. Run `dev/status.sh`: no pending and no failed batches.
 10. Open the Jaeger UI and search for the service `keycloak-blue` or `keycloak-green` and the operation `switchyard dispatch`: each trace follows a batch from the request that changed it through the proxy's queue to the apply on the other cluster, and shows the latency each hop adds.
+
+### Choose the direct route
+
+The direct route lets the nodes send their changes to the other cluster without the proxy, see [The route of replication](operations.md#the-route-of-replication).
+Start after the walkthrough, in mode `BLUE` with `GREEN` running.
+
+1. Run `dev/route.sh direct`: the proxy checks that every node reaches the other cluster, waits until its queues are empty and every node reports the direct route, and answers with the route.
+   `dev/status.sh` shows `route` `direct`, and each node of both clusters with the route `direct`.
+2. Log in to the account console again, and run `dev/status.sh`: the login added no pending batch for `GREEN` at the proxy, because `BLUE` sent it to `GREEN` directly.
+3. Run `dev/cutover.sh GREEN 5s`: before the drain starts, the proxy hands the nodes over to the proxy route, so `dev/status.sh` during the drain shows each node with the route `proxy`.
+   After the switch, the nodes return to the route `direct`.
+4. Run `dev/route.sh proxy` to return to the default.
+
+### Requeue a dead letter
+
+A change that the other cluster refuses to apply becomes a dead letter in the outbox of the cluster that made it, and blocks the cutover until you requeue or remove it, see [Dead letters](operations.md#dead-letters).
+`BLUE` runs Keycloak 26.6, which has no outbox, so this starts in mode `GREEN` with the direct route, where `GREEN` sends its changes to `BLUE` itself.
+
+1. Run `dev/cutover.sh GREEN 0s` and `dev/route.sh direct`, unless the sandbox is already there.
+2. Break the freeze on purpose: in `GREEN`'s admin console, opened directly at `http://localhost:8082/admin/` and not through the proxy, add the realm role `only-on-green` in the realm `switchyard`, and assign it to `TEST_USERNAME`.
+   `GREEN` sends the user to `BLUE`, which answers `422`, because the role does not exist there.
+3. Run `dev/outbox.sh GREEN list`: the user's entry is a dead letter, with the reason that `BLUE` gave; `GREEN`'s log has the line `The outbox entry … is a dead letter: …`, and `dev/status.sh` shows `deadLetters` `1` in `GREEN`'s `capture.outbox`.
+4. Run `dev/cutover.sh BLUE 0s`: after waiting up to 10 seconds for the outboxes to empty, the proxy refuses with `409` and `OUTBOX_NOT_EMPTY`, naming `GREEN` and its dead letter, and the nodes keep the route `direct`.
+5. Fix the cause: add the realm role `only-on-green` in `BLUE`'s admin console, opened directly at `http://localhost:8081/admin/`.
+6. Run `dev/outbox.sh GREEN requeue`: `GREEN` sends the user again, `BLUE` applies it, and `dev/outbox.sh GREEN list` shows no entries.
+   Instead of requeueing, `dev/outbox.sh GREEN remove` drops the dead letter; `BLUE` then lacks the role assignment until the user changes again on `GREEN`.
+7. Run `dev/cutover.sh BLUE 0s`: the switch succeeds, and `BLUE`'s admin console shows the role assigned to the user.
 
 ### See the queue spill
 

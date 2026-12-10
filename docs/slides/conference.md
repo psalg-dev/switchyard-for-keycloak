@@ -138,12 +138,12 @@ layout: section
 agenda: true
 section: The idea
 question: How do two versions stay in sync?
-answer: An extension reports each change, a proxy replays it
+answer: An extension keeps both clusters in sync
 ---
 
 # How do two versions stay in sync?
 
-An extension reports each change, a proxy replays it
+An extension keeps both clusters in sync
 
 <!--
 
@@ -197,8 +197,8 @@ Ended on both clusters.
 </div>
 
 <!--
-The extension is a Keycloak provider in each node of both clusters; it reads what a transaction changed while the transaction runs, and sends it to the proxy after the commit, as one batch.
-A login does not wait for the other cluster: the send has a short timeout and fails open.
+The extension is a Keycloak provider in each node of both clusters; it reads what a transaction changed while the transaction runs, and sends it after the commit as one batch, to the proxy by default.
+The send has a short timeout and fails open, so a failed send does not stop the login.
 Also kept in sync: events, consents, identity provider links, and single-use records such as used action tokens, so a token used on one cluster cannot be replayed on the other.
 Not kept in sync: the configuration, which the proxy freezes during the upgrade; more on that in a moment.
 
@@ -210,12 +210,12 @@ Not kept in sync: the configuration, which the proxy freezes during the upgrade;
 section: The idea
 ---
 
-# The proxy numbers each batch and delivers it in order
+# The proxy numbers its batches and delivers them in order
 
 <ProxyQueue />
 
 <!--
-Keycloak nodes never number batches; the proxy does, so there is one order across all nodes of a cluster.
+On the proxy route, Keycloak nodes never number batches; the proxy does, so there is one order across all nodes of a cluster.
 The queue holds the batches while GREEN is not running: during the clone and the upgrade, which take minutes to hours; it spills to encrypted files on disk.
 The proxy delivers a user's batches one at a time, in order, and only when the target reports ready.
 GREEN marks what it applies as coming from its peer, so it never sends it back: no echo loop.
@@ -244,6 +244,46 @@ Only the cluster that serves no traffic spills, and the switch waits until its s
 section: Challenge
 ---
 
+# Send directly; retry failed sends from an outbox
+
+<div class="sy-cats">
+<div>
+
+### Direct route
+
+- Once both clusters are ready, nodes can send to each other
+- The proxy still routes traffic and coordinates the switch
+
+</div>
+<div>
+
+### Outbox
+
+- Failed sends can wait in the source cluster's database
+- A relay thread retries when the destination is ready
+
+</div>
+</div>
+
+<div class="sy-note">
+
+The outbox needs Keycloak 26.7 or later; 26.6 logs resync instructions.
+
+</div>
+
+<!--
+The proxy route is the default and keeps changes while the other cluster starts.
+Once both clusters are ready, the operator can choose direct replication: each node sends to the other cluster without the proxy in the replication path.
+The proxy still carries user traffic and, during a switch, the changes too, so its hold can see them.
+On Keycloak 26.7 and later, a failed send can be stored in an outbox in the source cluster's database, on either route; a relay thread in each node retries it when the destination is ready.
+An entry that keeps failing becomes a dead letter for an administrator to inspect, and a failure to write the outbox is logged for resync.
+On 26.6 there is no outbox, so a failed send is logged with resync instructions.
+-->
+
+---
+section: Challenge
+---
+
 # Both clusters must agree, so send state in one order
 
 <div class="sy-bento">
@@ -251,7 +291,7 @@ section: Challenge
 
 ### <noto-input-numbers class="sy-icon" />One sequencer
 
-The proxy numbers every batch; Keycloak nodes never do
+The proxy numbers batches on its route
 
 </div>
 <div class="sy-tile sy-tile-wide">
@@ -278,7 +318,7 @@ A request waits for its own batch
 </div>
 
 <!--
-Keycloak nodes never number batches; the proxy is the single sequencer, and delivers the batches that share a user or a session in order, the others in parallel.
+On the proxy route, the proxy is the single sequencer and delivers batches that share a user or a session in order, the others in parallel.
 Two nodes of one cluster can commit in one order and reach the proxy in the other: after the commit, the extension locks the user's rows, reads them and sends the batch, so the order at the proxy matches the order of the snapshots.
 A batch carries the user's or session's state, not the change, so a later batch repairs whatever an earlier one missed; the price is that the last write wins.
 While draining, a refresh can reach GREEN before the batch of its session: the proxy reads the user and the session from the request and holds it until that batch is delivered, at most the hold timeout.
@@ -426,7 +466,8 @@ The preflight check on the status page while GREEN catches up, from the slides-m
 Each finding names its next step; here: wait until GREEN answers, then run the check again.
 Below, the run the proxy made when the switch was requested, step 06-status-green: all checks passed.
 It reads what both clusters and their databases report, and lists what could surprise you during the upgrade.
-It refuses a wake or a switch only for a node on another Switchyard release or, for a switch, a node that does not record; every other finding is a warning that blocks nothing.
+It refuses a wake or a switch for a node on another Switchyard release or a confirmed clock difference, and a switch for a node that does not record.
+On the direct route it also checks the nodes' clocks against each other and needs their apply windows; every other finding is a warning that blocks nothing.
 -->
 
 ---
@@ -614,7 +655,7 @@ recap: true
 
 <!--
 Today: the new version migrates the database, so the cluster stops and a rollback restores a backup.
-The idea: two clusters on their own databases, an extension that reports each change, and a proxy that replays it in order.
+The idea: two clusters on their own databases, an extension that keeps them in sync, and a proxy that coordinates the switch.
 The way back: the same switch, with users' changes kept.
 
 ***

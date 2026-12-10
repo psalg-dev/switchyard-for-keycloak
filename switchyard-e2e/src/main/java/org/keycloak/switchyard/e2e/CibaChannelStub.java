@@ -33,7 +33,14 @@ public final class CibaChannelStub {
     public static void main(String[] args) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
         server.createContext("/", CibaChannelStub::handle);
+        server.createContext("/health/ready", CibaChannelStub::readiness);
         server.start();
+    }
+
+    private static void readiness(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            exchange.sendResponseHeaders(200, -1);
+        }
     }
 
     private static void handle(HttpExchange exchange) throws IOException {

@@ -7,7 +7,7 @@ A document that no longer matches the code costs the next reader more than a mis
 
 | When your change … | Update | How |
 |---|---|---|
-| Adds or changes an option, an endpoint, a code, a behaviour, a fix or an upgrade step that users or operators notice | `docs/release-notes/<next version>.md` | Add one line under Highlights, Fixes, Upgrading or Known issues. |
+| Adds or changes an option, an endpoint, a code, a behaviour, a fix or an upgrade step that users or operators notice | `docs/release-notes/<next version>.md` | Add one line where the [template](release-notes-template.md) says; start the file from the template when it does not exist yet. |
 | Adds or changes a trust path, an endpoint, replicated data, a limitation or a mitigation | `docs/threat-model.md` | Add or change the threat; remove threats that no longer apply. Threat IDs (`TM-*`) are never reused; a removed ID stays retired. |
 | Leaves a decision that waits for users' experience | `docs/feedback.md` | Add a question phrased for operators and link it to its limitation or roadmap item; remove it once a decision answers it. |
 | Changes a fact that a slide states | The slides in `docs/slides/` | Update them in the same commit, as for the release notes. |

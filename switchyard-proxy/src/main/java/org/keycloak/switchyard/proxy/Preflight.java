@@ -35,6 +35,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.DatabaseFacts;
@@ -55,7 +56,7 @@ import org.keycloak.switchyard.proxy.state.StateStore;
 /**
  * The preflight check (R-PRE-1 … R-PRE-9, D-172, DV-2): what the nodes' reports and the clusters' preflight endpoints say about how the deployment fits Switchyard.
  * Each check has a code, a status and, unless it is {@code OK}, the next step.
- * Only {@link StatusCode#VERSION_MISMATCH}, {@link StatusCode#CLOCK_DIFFERS} and {@link StatusCode#NODE_NOT_RECORDING} are {@code ERROR}; every other check warns and blocks nothing.
+ * Only {@link StatusCode#VERSION_MISMATCH}, {@link StatusCode#CLOCK_DIFFERS} and {@link StatusCode#NODE_NOT_RECORDING} are {@code ERROR}; every other check warns or, like {@link StatusCode#OUTBOX}, only informs, and blocks nothing.
  * The next step names the cluster at most, so the status page can show it; the detail names nodes, realms, workflows and versions, and only the status JSON shows it.
  */
 @ApplicationScoped
@@ -68,6 +69,8 @@ public class Preflight {
 
     /** The clock tolerance of R-PRE-17: a node's clock may differ by this much, plus half the time its report took. */
     static final long CLOCK_TOLERANCE_MILLIS = 2_000;
+    /** A second clock reading confirms an offset only when the reports arrived this far apart (D-307). */
+    static final long CLOCK_CONFIRMATION_MILLIS = 5_000;
 
     /** The provider IDs that Keycloak ships for the SPIs the extension wraps, and the extension's own; any other ID is a custom provider. */
     private static final Set<String> KNOWN_PROVIDERS = Set.of("jpa", "infinispan", "remote", "switchyard");
@@ -85,7 +88,8 @@ public class Preflight {
     public enum Status { OK, WARN, ERROR }
 
     /**
-     * One check: {@code cluster} is null when it concerns both or none, {@code detail} and {@code next} are null for an {@code OK} check.
+     * One check: {@code cluster} is null when it concerns both or none, {@code detail} and {@code next} are null for an {@code OK} check except that
+     * the direct-route clock summary includes its measured difference in {@code detail}.
      * {@code realm} is the realm of a {@code WORKFLOW_ACROSS_SWITCH} check and absent otherwise; the status page counts realms with it and never shows it (R-STA-20).
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -111,7 +115,12 @@ public class Preflight {
 
     /** {@code unknownWrites} are the keys of the writes that no rule matched, with their counts, and {@code operatorRules} the operator's rules (R-PRE-12, R-PRE-13). */
     record Inputs(String proxyVersion, CaptureState desired, Duration forwardTimeout, Collection<String> testedMinors, Instant now,
-            Map<ClusterName, ClusterFacts> clusters, Map<String, Long> unknownWrites, List<WriteRules.Rule> operatorRules, SpillDirectory.Space spill) {
+            Map<ClusterName, ClusterFacts> clusters, Map<String, Long> unknownWrites, List<WriteRules.Rule> operatorRules, SpillDirectory.Space spill, CaptureRoute route) {
+
+        Inputs(String proxyVersion, CaptureState desired, Duration forwardTimeout, Collection<String> testedMinors, Instant now,
+                Map<ClusterName, ClusterFacts> clusters, Map<String, Long> unknownWrites, List<WriteRules.Rule> operatorRules, SpillDirectory.Space spill) {
+            this(proxyVersion, desired, forwardTimeout, testedMinors, now, clusters, unknownWrites, operatorRules, spill, CaptureRoute.PROXY);
+        }
 
         Inputs(String proxyVersion, CaptureState desired, Duration forwardTimeout, Collection<String> testedMinors, Instant now,
                 Map<ClusterName, ClusterFacts> clusters, Map<String, Long> unknownWrites, List<WriteRules.Rule> operatorRules) {
@@ -206,9 +215,11 @@ public class Preflight {
         for (ClusterName cluster : ClusterName.values()) {
             clusters.put(cluster, clusterFacts(cluster, facts.get(cluster)));
         }
+        var current = states.current();
         Instant now = Instant.now();
-        var result = new Result(now, evaluate(new Inputs(proxyVersion, states.current().capture(), config.forwardTimeout(), testedMinors, now, clusters,
-                writeStats.unknown(), operatorRules.rules().map(WriteRules::rules).orElse(List.of()), spillDirectory.space())));
+        var result = new Result(now, evaluate(new Inputs(proxyVersion, current.capture(), config.forwardTimeout(), testedMinors, now, clusters,
+                writeStats.unknown(), operatorRules.rules().map(WriteRules::rules).orElse(List.of()), spillDirectory.space(),
+                current.route())));
         remember(result);
         LOG.infof("Preflight check: %d errors, %d warnings", count(result, Status.ERROR), count(result, Status.WARN));
         return result;
@@ -220,7 +231,8 @@ public class Preflight {
         for (ClusterName cluster : ClusterName.values()) {
             clusters.put(cluster, clusterFacts(cluster, null));
         }
-        var in = new Inputs(proxyVersion, states.current().capture(), config.forwardTimeout(), testedMinors, Instant.now(), clusters);
+        var current = states.current();
+        var in = new Inputs(proxyVersion, current.capture(), config.forwardTimeout(), testedMinors, Instant.now(), clusters, Map.of(), List.of(), null, current.route());
         return Stream.concat(versionChecks(in).stream(), clocks(in).stream()).filter(c -> c.status() == Status.ERROR).toList();
     }
 
@@ -295,6 +307,7 @@ public class Preflight {
         checks.addAll(ssfPollStreams(in));
         checks.addAll(unreadable(in));
         checks.addAll(spillSpace(in));
+        checks.addAll(outbox(in));
         return List.copyOf(checks);
     }
 
@@ -412,18 +425,82 @@ public class Preflight {
         var problems = new ArrayList<Check>();
         for (ClusterName cluster : clusters()) {
             var off = new ArrayList<String>();
+            var confirmed = new ArrayList<String>();
             for (NodeReports.Entry entry : in.clusters().get(cluster).nodes()) {
-                long skew = entry.receivedAt().toEpochMilli() - entry.report().sentAt();
-                if (Math.abs(skew) > CLOCK_TOLERANCE_MILLIS + entry.tookMillis() / 2) {
-                    off.add(entry.report().nodeName() + " (" + Math.round(skew / 1000.0) + " s)");
+                long skew = clockSkew(entry.report().sentAt(), entry.receivedAt());
+                if (clockOff(skew, entry.tookMillis())) {
+                    String node = entry.report().nodeName() + " (" + Math.round(skew / 1000.0) + " s)";
+                    off.add(node);
+                    NodeReports.ClockReading previous = entry.previousReport();
+                    if (previous != null
+                            && Duration.between(previous.receivedAt(), entry.receivedAt()).toMillis() >= CLOCK_CONFIRMATION_MILLIS
+                            && clockOff(clockSkew(previous.sentAt(), previous.receivedAt()), previous.tookMillis())) {
+                        confirmed.add(node);
+                    }
                 }
             }
             if (!off.isEmpty()) {
-                problems.add(problem(StatusCode.CLOCK_DIFFERS, Status.ERROR, cluster, "the clocks of these nodes differ from the proxy's: " + String.join(", ", off),
-                        "synchronize the clocks of the nodes of " + cluster + " and of the proxy, for example with NTP, then run the preflight check again"));
+                boolean isError = !confirmed.isEmpty();
+                problems.add(problem(StatusCode.CLOCK_DIFFERS, isError ? Status.ERROR : Status.WARN, cluster,
+                        "the clocks of these nodes differ from the proxy's: " + String.join(", ", off)
+                                + (isError ? "" : "; a second report received at least 5 seconds later is needed to confirm the difference"),
+                        isError ? "synchronize the clocks of the nodes of " + cluster + " and of the proxy, for example with NTP, then run the preflight check again"
+                                : "wait at least 5 seconds for another node report, then run the preflight check again"));
             }
         }
+        if (in.route() == CaptureRoute.DIRECT) {
+            return directClockDifference(in, problems);
+        }
         return outcome(StatusCode.CLOCK_DIFFERS, problems);
+    }
+
+    /** R-PRE-18: on the direct route, the largest difference between the clocks of the nodes of both clusters must stay within half of the smallest apply window reported. */
+    private static List<Check> directClockDifference(Inputs in, List<Check> problems) {
+        long min = Long.MAX_VALUE;
+        long max = Long.MIN_VALUE;
+        long window = Long.MAX_VALUE;
+        int nodes = 0;
+        var missingWindows = new ArrayList<String>();
+        for (ClusterName cluster : clusters()) {
+            for (NodeReports.Entry entry : in.clusters().get(cluster).nodes()) {
+                long offset = clockSkew(entry.report().sentAt(), entry.receivedAt()) - entry.tookMillis() / 2;
+                min = Math.min(min, offset);
+                max = Math.max(max, offset);
+                nodes++;
+                var facts = entry.report().facts();
+                if (facts != null && facts.directApplyWindowMillis() > 0) {
+                    window = Math.min(window, facts.directApplyWindowMillis());
+                } else {
+                    missingWindows.add(entry.report().nodeName());
+                }
+            }
+        }
+        if (nodes < 2) {
+            return outcome(StatusCode.CLOCK_DIFFERS, problems);
+        }
+        long difference = max - min;
+        var result = new ArrayList<>(problems);
+        if (!missingWindows.isEmpty()) {
+            result.add(problem(StatusCode.CLOCK_DIFFERS, Status.ERROR, null,
+                    "the clocks of the nodes of BLUE and GREEN differ by up to " + difference + " ms; these nodes do not report a positive direct apply window: "
+                            + String.join(", ", missingWindows),
+                    "update the Switchyard extension so every live node reports its direct apply window, or choose the proxy route, then run the preflight check again"));
+        } else if (difference > window / 2) {
+            result.add(problem(StatusCode.CLOCK_DIFFERS, Status.ERROR, null,
+                    "the clocks of the nodes of BLUE and GREEN differ by up to " + difference + " ms, more than half of the direct apply window of " + window + " ms",
+                    "synchronize the clocks of the nodes of both clusters, for example with NTP, or choose the proxy route, then run the preflight check again"));
+        } else {
+            result.add(new Check(StatusCode.CLOCK_DIFFERS, Status.OK, null, "the clocks of the nodes of BLUE and GREEN differ by up to " + difference + " ms", null));
+        }
+        return result;
+    }
+
+    private static long clockSkew(long sentAt, Instant receivedAt) {
+        return receivedAt.toEpochMilli() - sentAt;
+    }
+
+    private static boolean clockOff(long skew, long tookMillis) {
+        return Math.abs(skew) > CLOCK_TOLERANCE_MILLIS + tookMillis / 2;
     }
 
     private static List<Check> testedVersions(Inputs in) {
@@ -449,6 +526,39 @@ public class Preflight {
             }
         }
         return outcome(StatusCode.UNTESTED_VERSION, problems);
+    }
+
+    /**
+     * R-PRE-18: whether each cluster writes outbox entries (Keycloak 26.7 and later) or only logs a change it cannot send.
+     * Informational: the entry is {@code OK} with a detail and no next step, so the status page leaves it out; a cluster without a known version has none.
+     */
+    private static List<Check> outbox(Inputs in) {
+        var checks = new ArrayList<Check>();
+        for (ClusterName cluster : clusters()) {
+            ClusterFacts facts = in.clusters().get(cluster);
+            String version = facts.keycloakVersion();
+            for (NodeReports.Entry entry : facts.nodes()) {
+                if (version == null && entry.report().facts() != null) {
+                    version = entry.report().facts().keycloakVersion();
+                }
+            }
+            String minor = minorOf(version);
+            if (minor == null) {
+                continue;
+            }
+            String detail = hasOutbox(minor)
+                    ? cluster + " runs Keycloak " + version + ": a change that a node cannot send waits in Keycloak's outbox table"
+                    : cluster + " runs Keycloak " + version + ", which has no outbox table: a change that a node cannot send is only logged with its resync request";
+            checks.add(new Check(StatusCode.OUTBOX, Status.OK, cluster, detail, null));
+        }
+        return checks.isEmpty() ? List.of(new Check(StatusCode.OUTBOX, Status.OK, null, null, null)) : checks;
+    }
+
+    static boolean hasOutbox(String minor) {
+        String[] parts = minor.split("\\.");
+        int major = Integer.parseInt(parts[0]);
+        int minorNumber = Integer.parseInt(parts[1]);
+        return major > 26 || major == 26 && minorNumber >= 7;
     }
 
     private static List<Check> dispatchTimeouts(Inputs in) {

@@ -144,19 +144,31 @@ class ApplyIT {
                         "AUTHENTICATE", started, lastAccess, clientNotes)));
         // The target's clock runs a minute ahead, so a start time set by the target would differ from the original (D-11).
         target.setTimeOffset(60);
-        long fromGreenBefore = accepted("BLUE");
+        try {
+            long fromGreenBefore = accepted("BLUE");
 
-        assertEquals(204, apply(target, secrets.switchyardSecret(), batch(sync)).statusCode());
-        assertEquals(204, apply(target, secrets.switchyardSecret(), batch(sync)).statusCode(), "applying twice");
+            assertEquals(204, apply(target, secrets.switchyardSecret(), batch(sync)).statusCode());
+            assertEquals(204, apply(target, secrets.switchyardSecret(), batch(sync)).statusCode(), "applying twice");
 
-        JsonNode copied = session(target, userId, sid);
-        assertEquals(source.get("start").asLong(), copied.get("start").asLong(), "user session start time");
-        assertEquals(source.get("clients"), copied.get("clients"), "client sessions");
-        assertEquals(fromGreenBefore, accepted("BLUE"), "an applied batch produces no batch");
-        assertEquals(List.of(), ownEvents(target, userId), "no events of the target's own");
+            JsonNode copied = session(target, userId, sid);
+            assertEquals(source.get("start").asLong(), copied.get("start").asLong(), "user session start time");
+            assertEquals(source.get("clients"), copied.get("clients"), "client sessions");
+            assertEquals(fromGreenBefore, accepted("BLUE"), "an applied batch produces no batch");
+            assertEquals(List.of(), ownEvents(target, userId), "no events of the target's own");
 
-        JsonNode refreshed = new Browser(environment.publicUrl(), target.baseUrl()).refresh(tokens.get("refresh_token").asText(), secrets.clientSecret());
-        assertEquals(sid, Browser.claims(refreshed.get("refresh_token").asText()).get("sid").asText());
+            JsonNode refreshed = new Browser(environment.publicUrl(), target.baseUrl()).refresh(tokens.get("refresh_token").asText(), secrets.clientSecret());
+            assertEquals(sid, Browser.claims(refreshed.get("refresh_token").asText()).get("sid").asText());
+        } finally {
+            target.setTimeOffset(0);
+            // A report sent with the shifted clock otherwise stays newer than normal reports for a minute.
+            target = environment.restartGreen();
+            Await.until(SharedEnvironment.TIMEOUT, "GREEN reports after its clock test", () -> {
+                JsonNode green = environment.proxy().status().path("targets").path("GREEN");
+                return green.path("ready").asBoolean() && !green.path("nodes").isEmpty()
+                        && green.path("nodes").valueStream().noneMatch(node -> node.path("silent").asBoolean())
+                        && green.path("cacheClusters").valueStream().allMatch(cache -> cache.path("notReporting").isEmpty());
+            });
+        }
     }
 
     @Test

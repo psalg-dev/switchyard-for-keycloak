@@ -11,7 +11,8 @@ In scope:
 - the proxy's public listener, which carries all Keycloak traffic;
 - the proxy's management interface, with the ingestion, node reports, status, cutover, capture, purge, failed-batches and timeline endpoints, the status page, the metrics and the health endpoints;
 - the proxy's state file;
-- the Switchyard extension inside each Keycloak node (the provider JAR from `switchyard-spi`): its capture, its apply, capture and resync endpoints, its capture record, and the metrics it adds to Keycloak's;
+- the Switchyard extension inside each Keycloak node (the provider JAR from `switchyard-spi`): its capture, its apply, capture, resync and outbox endpoints, its capture record, its outbox entries in the cluster's database, and the metrics it adds to Keycloak's;
+- the calls from one cluster's nodes to the other cluster with the direct route;
 - the trace data that the extension and the proxy export;
 - the data that the extension replicates, and how the two clusters can disagree during the migration window.
 
@@ -49,11 +50,13 @@ Out of scope:
 | Management interface (`:9000/q/switchyard/*`) | The extension (ingestion), operators (status, cutover, capture, purge, clearing of failed batches, reload of the rules file) | Shared secret as a bearer token |
 | Status page (`:9000/`) | Operators with a browser | None; read-only |
 | Metrics (`:9000/q/metrics`) | Prometheus | None; read-only |
-| Extension apply endpoint (`/realms/{realm}/switchyard/apply`) | The proxy | Shared secret as a bearer token |
-| Extension capture endpoint (`/realms/master/switchyard/capture`) | The proxy | Shared secret as a bearer token |
+| Extension apply endpoint (`/realms/{realm}/switchyard/apply`) | The proxy; with the direct route, the other cluster's nodes | Shared secret as a bearer token |
+| Extension capture endpoint (`/realms/master/switchyard/capture`) | The proxy; with the direct route, the other cluster's nodes, to check that it is ready | Shared secret as a bearer token |
 | Extension preflight endpoint (`/realms/master/switchyard/preflight`), read-only | The proxy | Shared secret as a bearer token |
 | Extension resync endpoint for the proxy (`/realms/{realm}/switchyard/resync`) | The proxy | Shared secret as a bearer token |
 | Extension resync endpoint (`/admin/realms/{realm}/switchyard/resync`) | Administrators, on the internal network only; the public listener answers `404` | Keycloak admin token with `manage-users` of the realm |
+| Extension outbox endpoint (`/admin/realms/{realm}/switchyard/outbox`) | Administrators, on the internal network only; the public listener answers `404` | Keycloak admin token with `manage-users` of the realm |
+| Each cluster's outbox entries (`OUTBOX_ENTRY`, Keycloak 26.7 and later) | The cluster's nodes | Database access; items that cannot be read again sealed under the encryption key |
 | Clone of `BLUE`'s database | Operators | Database access |
 | The proxy's state directory | The proxy, operators | File system permissions |
 | The proxy's spill directory | The proxy | File system permissions; each record encrypted and authenticated under a key only in the proxy's memory |
@@ -73,7 +76,7 @@ An attacker with the shared secret posts batches to the ingestion endpoint or to
 - Residual: one secret guards all paths and both directions, and changing it needs a restart of the proxy and of every node. <!-- L-15 -->
   A holder of the secret who also recorded batches, from the proxy's memory or from the traffic between the components, can post a recorded item again in a batch of the same realm and key, and so restore an older state of a user or session, because the authenticated data leaves out the batch ID and the item's position, which the proxy rewrites by design. <!-- D-107 -->
   A holder of the secret alone can drop, delay or reorder batches, as the proxy can, <!-- C-8 --> and abuse the management endpoints (`TM-7`).
-  A holder of the secret can also send false node reports, which change what the status and the advice show and can refuse a cutover.
+  A holder of the secret can also send false node reports or departures, which change what the status and the advice show and can affect a cutover or route choice.
 
 ### TM-2 Eavesdropping between the components
 
@@ -212,10 +215,10 @@ Someone with write access to the proxy's state directory, or a volume left from 
 
 ### TM-17 The status page and the metrics without credentials
 
-By default the status page on the management port needs no secret, so anyone who reaches the port learns the mode, the capture state, each cluster's readiness, pending batches and counters, and the internal URLs of both clusters, including that an upgrade is underway.
+By default the status page on the management port needs no secret, so anyone who reaches the port learns the mode, the capture state, each cluster's readiness, pending batches and counters, the chosen replication route, the route and peer reachability of each cluster's nodes, each cluster's outbox counts and oldest entry age, the observed direct send totals, and the internal URLs of both clusters, including that an upgrade is underway.
 The metrics at `/q/metrics` on the same port need no secret either; they tell the mode, the capture state, each cluster's readiness, the queues, the delivery and the lag, the versions, and the names of the rules that refused writes and the keys of unknown writes, which name the paths of extensions.
 
-- Mitigation: the page shows no secret, Keycloak or Switchyard version, error message, batch, user or node ID, realm or control, only counts, escapes every value, and sends headers that forbid scripts and framing and allow images only from the proxy itself, for its logo; <!-- R-STA-3, R-STA-5 --> it is read-only, and the endpoints that change anything still need the secret. <!-- R-STA-2 -->
+- Mitigation: the page shows no secret, Keycloak or Switchyard version, error message, batch, user or node ID, node name, peer URL, outbox entry, realm or control, only counts and states, escapes every value, and sends headers that forbid scripts and framing and allow images only from the proxy itself, for its logo; <!-- R-STA-3, R-STA-5, R-STA-32 --> it is read-only, and the endpoints that change anything still need the secret. <!-- R-STA-2 -->
   The health endpoints need no secret either; they tell only whether the proxy is up and ready, and name no cluster, URL or state. <!-- R-PRX-49 -->
   The metrics hold no secret, no ID and no URL of a cluster, and a key of an unknown write replaces the realm's name and ends at the segment of the provider; at most 1,000 keys are counted. <!-- R-MET-20 -->
 - Mitigation: the option `switchyard.status.require-secret` shows a request without the secret only the name, the logo and that the proxy runs. <!-- R-STA-12 -->
@@ -274,3 +277,16 @@ Someone who reads the proxy's disk or a copy of its volume, for example a backup
 - Mitigation: the proxy creates the files readable and writable by its own user only, in a directory apart from the state file's, and deletes them when it starts and when it stops gracefully. <!-- R-PRX-72, R-PRX-77, R-PRX-81 -->
 - Mitigation: a record that cannot be read, decrypted or parsed fails the target's whole spill: the proxy deletes it, counts its batches as lost, logs an `ERROR` line and shows that the cluster needs a new clone, and the example alerts page the operator. <!-- R-PRX-80, R-MET-26 -->
 - Residual: someone who can read the proxy's memory reads the spill's key as well as the batches in memory, so the spill adds nothing for that attacker; someone who can write the spill directory makes the proxy lose a cluster's spill, so the operator clones that cluster again, which delays the upgrade but replicates nothing false.
+
+### TM-25 The calls between the clusters
+
+With the direct route, each cluster's nodes call the other cluster's apply endpoint and capture report, so the network lets the clusters reach each other, and a failed send rests in the source cluster's database until the outbox relay sends it.
+An attacker who controls a node of one cluster writes into the other, an attacker on the network between them reads or alters the calls, or an administrator removes an outbox entry, such as a sign-out, so it never reaches the other cluster.
+
+- Mitigation: the direct calls use the same shared secret, the same end-to-end encryption and authentication of each item and the same TLS as the calls through the proxy (`TM-1`, `TM-2`); <!-- C-11, C-14, CA-27 --> a node of either cluster already holds the secret and the encryption key, so the direct route gives it no power it lacked through the proxy.
+  The operator allows the clusters to reach only each other's URL on HTTPS, and the cluster traffic between them stays blocked (`TM-11`); <!-- C-14 --> the proxy accepts the direct route only when every node of both clusters reaches the other cluster, and the drain always sends through the proxy, so the hold knows every change in flight. <!-- R-PRX-110, R-PRX-111 -->
+  Each send carries an apply-by time that the target's fence checks, so a send that arrives late does not overwrite a newer one, <!-- R-SPI-89, R-SPI-90 --> and a failed direct send never goes to the proxy, where an older snapshot could overtake a newer one. <!-- R-SPI-91 -->
+- Mitigation: an outbox entry of a user or session names the entity and holds no state, and the items that cannot be read again, such as a consumed single-use record, a revoked token or a deletion, are sealed under the encryption key, so the database holds no replicated data in the clear that it did not hold already; <!-- R-SPI-73, R-SPI-75 --> the entries are deleted when Switchyard sleeps, and a clone drops the other cluster's entries. <!-- R-SPI-85, R-SPI-87 -->
+- Mitigation: the outbox endpoint needs `manage-users` in the realm and is blocked on the public listener; it lists entries without their payloads, and each requeue and removal is logged with its count and counted in a metric. <!-- R-APL-33, R-PRX-39 -->
+- Residual: an administrator with `manage-users` who removes an entry keeps the change from the other cluster, as one who resyncs could overwrite it (`TM-8`); on Keycloak 26.6, a failed direct send is only logged, so a sign-out in it holds on the other cluster only after a resync. <!-- L-47 -->
+  A node that dies between a commit and its send leaves no entry (`TM-9`). <!-- L-31 -->

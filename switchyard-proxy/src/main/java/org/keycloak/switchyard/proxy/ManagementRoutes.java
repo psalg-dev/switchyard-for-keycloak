@@ -38,10 +38,12 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import org.keycloak.switchyard.common.CaptureReport;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.LogValues;
 import org.keycloak.switchyard.common.NodeReport;
+import org.keycloak.switchyard.common.OutboxSummary;
 import org.keycloak.switchyard.common.SwitchyardBatch;
 import org.keycloak.switchyard.common.WireHeaders;
 import org.keycloak.switchyard.proxy.common.BearerAuth;
@@ -61,6 +63,8 @@ import org.keycloak.switchyard.proxy.freeze.WriteStats;
 import org.keycloak.switchyard.proxy.ingestion.CaptureMonitor;
 import org.keycloak.switchyard.proxy.ingestion.Ingestion;
 import org.keycloak.switchyard.proxy.ingestion.NodeReports;
+import org.keycloak.switchyard.proxy.ingestion.RouteCheck;
+import org.keycloak.switchyard.proxy.ingestion.RouteHandover;
 import org.keycloak.switchyard.proxy.queue.ParkedKeyResync;
 import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore;
 import org.keycloak.switchyard.proxy.queue.TargetStats;
@@ -173,6 +177,9 @@ public class ManagementRoutes {
         router.post("/q/switchyard/capture")
                 .handler(BodyHandler.create(false).setBodyLimit(MAX_PURGE_BODY_BYTES))
                 .blockingHandler(this::capture, false);
+        router.post("/q/switchyard/route")
+                .handler(BodyHandler.create(false).setBodyLimit(MAX_PURGE_BODY_BYTES))
+                .blockingHandler(this::route, false);
         router.post("/q/switchyard/preflight").blockingHandler(this::runPreflight, false);
         router.post("/q/switchyard/timeline/clear").blockingHandler(this::clearTimeline, false);
         router.post("/q/switchyard/rules/reload").blockingHandler(this::reloadRules, false);
@@ -210,6 +217,15 @@ public class ManagementRoutes {
         if (report == null || report.cluster() == null || report.nodeName() == null || report.nodeName().isBlank()
                 || report.captureState() == null || report.refreshIntervalMillis() <= 0) {
             reject(ctx, "a node report needs a cluster, a node name, a capture state and a positive refresh interval");
+            return;
+        }
+        if (report.departing()) {
+            if (report.directSends() == null || report.directSends().incarnation() == null) {
+                reject(ctx, "a departure needs a process incarnation");
+                return;
+            }
+            nodeReports.depart(report);
+            ctx.response().setStatusCode(204).end();
             return;
         }
         Long started = ctx.get(RECEIVE_STARTED);
@@ -291,20 +307,28 @@ public class ManagementRoutes {
                     stats.oldestPendingSeqId().isPresent() ? stats.oldestPendingSeqId().getAsLong() : null,
                     stats.oldestPendingAcceptedAt().orElse(null), stats.inFlight(), stats.lastError(), failures, stats.failedOmitted(), captureStatus(cluster),
                     nodeReports.reports(cluster).stream()
-                            .map(e -> new StatusResponse.Node(e.report().nodeName(), e.report().captureState(), e.report().cacheCluster(),
+                            .map(e -> new StatusResponse.Node(e.report().nodeName(), e.report().captureState(), e.report().route(), e.report().peerConfigured(),
+                                    e.report().peerReachable(),
+                                    e.report().cacheCluster(),
                                     e.report().view(), e.report().sharedDatabase(), e.receivedAt(), e.silent()))
                             .toList(),
                     nodeReports.summary(cluster),
                     new StatusResponse.Spill(stats.spilling(), stats.spilledBatches(), stats.spilledBytes(), stats.diskBytes(), stats.memoryBytes(), stats.behindSpill(),
-                            stats.parkedKeys(), parkedKeyResync.running(cluster), stats.lostKeys(), stats.lostBatches(), stats.spillLost())));
+                            stats.parkedKeys(), parkedKeyResync.running(cluster), stats.lostKeys(), stats.lostBatches(), stats.spillLost()),
+                    directSends(cluster)));
         }
         try {
             ctx.response().putHeader(HttpHeaders.CONTENT_TYPE, "application/json")
-                    .end(mapper.writeValueAsString(new StatusResponse(StatusResponse.SCHEMA_VERSION, proxyVersion, state.mode(), state.capture(),
+                    .end(mapper.writeValueAsString(new StatusResponse(StatusResponse.SCHEMA_VERSION, proxyVersion, state.mode(), state.route(), state.capture(),
                             state.captureChangedAt(), cutoverRun.view(state, Instant.now()), cutoverRun.forcedCutover(), state.timeline(), targets, advice(state, Instant.now()), preflight.last(), writes())));
         } catch (JsonProcessingException e) {
             ctx.fail(e);
         }
+    }
+
+    private StatusResponse.DirectSends directSends(ClusterName cluster) {
+        var totals = nodeReports.directTotals(cluster);
+        return new StatusResponse.DirectSends(totals.complete(), totals.incomplete(), totals.counts());
     }
 
     private StatusResponse.Writes writes() {
@@ -372,6 +396,7 @@ public class ManagementRoutes {
         var counters = new StringBuilder();
         var spillRows = new StringBuilder();
         var spillNotes = new StringBuilder();
+        var replication = new EnumMap<ClusterName, ReplicationSection.Cluster>(ClusterName.class);
         Verdict overall = new Verdict(Level.OK);
         for (ClusterName cluster : ClusterName.values()) {
             ObservedCapture observed = captures.observed(cluster);
@@ -380,6 +405,8 @@ public class ManagementRoutes {
             TargetStats stats = store.stats(cluster);
             long pending = stats.pending();
             Verdict verdict = verdict(cluster);
+            replication.put(cluster, new ReplicationSection.Cluster(nodeReports.reports(cluster), nodeReports.summary(cluster),
+                    OutboxStatus.of(observed, versions.keycloak(cluster)), nodeReports.directTotals(cluster)));
             counters.append("<tr><td>").append(escape(cluster.name()))
                     .append("</td><td>").append(stats.delivered())
                     .append("</td><td>").append(stats.inFlight())
@@ -432,6 +459,7 @@ public class ManagementRoutes {
         page.append("<table><tr><th>Cluster</th><th>URL</th><th>Ready</th><th>Capture state</th><th>Pending batches</th><th>Nodes</th><th>Verdict</th></tr>\n");
         page.append(rows);
         page.append("</table>\n");
+        page.append(ReplicationSection.html(current.route(), replication, System.currentTimeMillis()));
         page.append("<table><tr><th>Cluster</th><th>Delivered</th><th>In flight</th><th>Failed</th><th>Rejected</th><th>Dropped items</th>"
                 + "<th>Held requests</th><th>Hold timeouts</th><th>Oldest pending batch, accepted</th></tr>\n");
         page.append(counters);
@@ -570,8 +598,11 @@ public class ManagementRoutes {
             level = Level.Problem;
         }
         boolean needed = current.capture() == CaptureState.RECORDING || current.mode().draining() || current.mode().name().equals(cluster.name());
+        // evaluated before any readiness return, so a dead letter or an entry never disappears behind another condition
+        OutboxStatus outbox = OutboxStatus.of(observed, versions.keycloak(cluster));
         if (!readiness.isReady(cluster)) {
             if (!needed) {
+                level = outboxConditions(outbox, codes, reasons, level);
                 return codes.isEmpty() ? new Verdict(Level.OK, List.of(), "not ready, not needed while Switchyard sleeps")
                         : new Verdict(level, codes, reasons.get(0));
             }
@@ -579,6 +610,7 @@ public class ManagementRoutes {
                 reasons.add("not ready; the status JSON and the proxy's log name the cause");
             }
             codes.add(StatusCode.NOT_READY);
+            outboxConditions(outbox, codes, reasons, Level.Problem);
             return new Verdict(Level.Problem, codes, reasons.get(0));
         }
         long failed = store.stats(cluster).failedOpen();
@@ -614,7 +646,25 @@ public class ManagementRoutes {
             reasons.add(pending + (pending == 1 ? " batch" : " batches") + " pending");
             level = level == Level.OK ? Level.Attention : level;
         }
+        level = outboxConditions(outbox, codes, reasons, level);
         return new Verdict(level, codes, reasons.isEmpty() ? "" : reasons.get(0));
+    }
+
+    /** Adds the dead letters, a problem, and the pending entries, a reason for attention, of the last counts that the cluster reported (R-STA-8); it returns the worse level. */
+    private static Level outboxConditions(OutboxStatus outbox, List<StatusCode> codes, List<String> reasons, Level level) {
+        if (outbox.deadLetters()) {
+            long count = outbox.counts().deadLetters();
+            codes.add(StatusCode.OUTBOX_DEAD_LETTERS);
+            reasons.add(count + (count == 1 ? " dead letter" : " dead letters") + " in the outbox");
+            level = Level.Problem;
+        }
+        if (outbox.pending()) {
+            long count = outbox.counts().pending();
+            codes.add(StatusCode.OUTBOX_PENDING);
+            reasons.add(count + (count == 1 ? " entry" : " entries") + " pending in the outbox");
+            level = level == Level.OK ? Level.Attention : level;
+        }
+        return level;
     }
 
     /** The logo and the favicon of the status page, cached for a day, so a refresh of the page does not fetch them again (R-STA-5, R-STA-27). */
@@ -759,17 +809,28 @@ public class ManagementRoutes {
                     "wait for that request to finish, read the status, then request again");
             return;
         }
+        if (entered == null && cutoverRun.routeChangeWaiting()) {
+            refusal.conflict(StatusCode.ROUTE_CHANGE_RUNNING, ROUTE_CHANGE_WAITS, WAIT_THEN_REQUEST);
+            return;
+        }
         if (entered != null && entered != current) {
             refusal.conflict(StatusCode.MODE_CHANGED_CONCURRENTLY, "the mode changed concurrently, now " + current, "read the status and request again");
             return;
         }
-        Preflight.Result preflightResult = starts && CutoverCheck.ALLOWED.getOrDefault(current, Set.of()).contains(next) ? preflight.run() : null;
+        boolean checksCutover = starts && CutoverCheck.ALLOWED.getOrDefault(current, Set.of()).contains(next);
+        if (checksCutover) {
+            cutoverRun.refreshCaptureReports();
+        }
+        Preflight.Result preflightResult = checksCutover ? preflight.run() : null;
         var refusals = CutoverCheck.refusals(current, next, readiness::isReady, captures::observed, nodeReports::summary,
                 c -> CutoverCheck.backlogSpilled(store.stats(c), parkedKeyResync.running(c)));
         if (preflightResult != null && refuseBlockingChecks(refusal, preflightResult)) {
             return;
         }
-        if (!refusals.isEmpty()) {
+        // a drain from the direct route first hands the nodes over to the proxy, which the entry step waits for (R-PRX-111)
+        boolean handover = checksCutover && entered == null && modes.current().route() == CaptureRoute.DIRECT
+                && refusals.stream().allMatch(b -> b.code() == StatusCode.ROUTE_NOT_PROXY || b.code() == StatusCode.OUTBOX_NOT_EMPTY);
+        if (!handover && !refusals.isEmpty()) {
             var first = refusals.get(0);
             ClusterName cluster = first.cluster();
             switch (first.code()) {
@@ -786,6 +847,17 @@ public class ManagementRoutes {
                             + " parked keys" + (parkedKeyResync.running(cluster) ? ", and a resync of them is in progress" : ""),
                             "wait until the status shows no spill, no parked keys and no resync running for " + cluster + ", then request again");
                 }
+                case OUTBOX_NOT_EMPTY -> {
+                    OutboxSummary outbox = captures.observed(cluster).outbox();
+                    refusal.conflict(StatusCode.OUTBOX_NOT_EMPTY, "the outbox of cluster " + cluster + " has " + outbox.pending() + " pending "
+                            + (outbox.pending() == 1 ? "entry" : "entries") + " and " + outbox.deadLetters() + " dead " + (outbox.deadLetters() == 1 ? "letter" : "letters"),
+                            "wait until the pending entries are sent; list them with GET /admin/realms/<realm>/switchyard/outbox on cluster " + cluster
+                            + ", and requeue a dead letter with POST /admin/realms/<realm>/switchyard/outbox/requeue?id=<id> or remove it with DELETE /admin/realms/<realm>/switchyard/outbox?id=<id>"
+                            + " (all=true takes all), then request again");
+                }
+                case ROUTE_NOT_PROXY -> refusal.conflict(StatusCode.ROUTE_NOT_PROXY, "the capture record of cluster " + cluster + " names the route "
+                        + captures.observed(cluster).report().record().route().wireValue() + ", not proxy",
+                        "wait one capture refresh interval, or choose the route proxy with POST /q/switchyard/route, then request again");
                 case NODE_NOT_RECORDING -> refusal.conflict(StatusCode.NODE_NOT_RECORDING, "cluster " + cluster
                         + " has nodes that do not record or do not report: "
                         + String.join(", ", nodeReports.summary(cluster).stream().flatMap(s -> s.nodesNotRecording().stream()).sorted().distinct().toList()),
@@ -794,7 +866,7 @@ public class ManagementRoutes {
             }
             return;
         }
-        if (starts && !force && entered == null && enterEntryStep(ctx, refusal, caller, current, next, requestedAt)) {
+        if (starts && entered == null && (handover || !force) && enterEntryStep(ctx, refusal, caller, current, next, requestedAt, handover, !force)) {
             return;
         }
         Mode result;
@@ -855,24 +927,38 @@ public class ManagementRoutes {
      * and otherwise waits without blocking until the batches queued now are applied or failed, then applies the request again.
      * Returns whether the request is answered or waits; call it under {@link CutoverRun#stateChange()}.
      */
-    private boolean enterEntryStep(RoutingContext ctx, Refusal refusal, String caller, Mode current, Mode next, Instant requestedAt) {
+    private boolean enterEntryStep(RoutingContext ctx, Refusal refusal, String caller, Mode current, Mode next, Instant requestedAt,
+            boolean handover, boolean waitForQueue) {
         ClusterName target = Routing.defaultCluster(next);
-        Set<Long> queued = cutoverRun.pendingBatches(target).stream().map(QueuedBatch::seqId).collect(Collectors.toSet());
-        if (queued.isEmpty()) {
+        var wait = new EntryWait(waitForQueue ? queuedToward(target) : Set.of(), handover);
+        if (!handover && wait.queued.isEmpty()) {
             return false;
         }
-        if (cutoverRun.hasTooOldBatch(target, requestedAt)) {
-            refuseEntry(refusal, caller, next, StatusCode.BACKLOG_TOO_OLD, queued.size(), "a batch queued for " + target
-                    + " was accepted more than " + CutoverRun.ENTRY_LIMIT.toSeconds() + " seconds ago, " + queued.size() + " batches are pending",
+        if (!wait.queued.isEmpty() && cutoverRun.hasTooOldBatch(target, requestedAt)) {
+            refuseEntry(refusal, caller, next, StatusCode.BACKLOG_TOO_OLD, wait.queued.size(), "a batch queued for " + target
+                    + " was accepted more than " + CutoverRun.ENTRY_LIMIT.toSeconds() + " seconds ago, " + wait.queued.size() + " batches are pending",
                     "read the status for the failed batches and the health of " + target + ", wait until its queue shrinks, then request again, or force the cutover with \"force\": true");
             return true;
         }
         cutoverRun.beginEntry(target);
+        if (handover) {
+            captures.pushAll();
+        }
         long deadline = System.nanoTime() + cutoverRun.entryLimit().toNanos();
         vertx.setPeriodic(ENTRY_POLL_MILLIS, timer -> {
             boolean gone = ctx.response().closed();
-            long remaining = gone ? 0 : cutoverRun.stillOpen(target, queued);
-            if (remaining > 0 && System.nanoTime() < deadline) {
+            if (!gone && wait.handover) {
+                wait.unmet = RouteHandover.unmet(captures::observed, nodeReports::reports);
+                if (wait.unmet.isEmpty()) {
+                    wait.handover = false;
+                    wait.queued = waitForQueue ? queuedToward(target) : Set.of();
+                }
+            }
+            boolean handingOver = !gone && wait.handover;
+            RouteHandover.Unmet unmet = wait.unmet;
+            Set<Long> queued = wait.queued;
+            long remaining = gone || handingOver ? 0 : cutoverRun.stillOpen(target, queued);
+            if ((remaining > 0 || handingOver) && System.nanoTime() < deadline) {
                 return;
             }
             vertx.cancelTimer(timer);
@@ -881,6 +967,14 @@ public class ManagementRoutes {
                     if (gone) {
                         cutoverRun.endEntry();
                         LOG.warnf("Cutover by %s to %s abandoned: the caller closed the connection during the entry step", caller, next);
+                    } else if (handingOver) {
+                        cutoverRun.endEntry();
+                        boolean nodes = !unmet.routes().isEmpty();
+                        refuseEntry(refusal, caller, next, nodes ? StatusCode.ROUTE_NOT_PROXY : StatusCode.OUTBOX_NOT_EMPTY, queuedToward(target).size(),
+                                "the route was not confirmed on every capture record and live node, or the outboxes did not empty within "
+                                        + cutoverRun.entryLimit().toSeconds() + " seconds: " + unmet.describe(),
+                                nodes ? "check that both capture endpoints and their nodes are reachable, wait until each live node reports the route proxy, then request again"
+                                        : "wait until the pending entries are sent, requeue or remove the dead letters of the outbox, then request again");
                     } else if (remaining > 0) {
                         cutoverRun.endEntry();
                         refuseEntry(refusal, caller, next, StatusCode.BACKLOG, remaining, remaining + " of the " + queued.size()
@@ -903,6 +997,22 @@ public class ManagementRoutes {
             });
         });
         return true;
+    }
+
+    private Set<Long> queuedToward(ClusterName target) {
+        return cutoverRun.pendingBatches(target).stream().map(QueuedBatch::seqId).collect(Collectors.toSet());
+    }
+
+    /** What the polling of an entry step waits for: the handover to the proxy route first, then the batches queued when it ended. */
+    private static final class EntryWait {
+        volatile Set<Long> queued;
+        volatile boolean handover;
+        volatile RouteHandover.Unmet unmet = new RouteHandover.Unmet(List.of(), List.of());
+
+        EntryWait(Set<Long> queued, boolean handover) {
+            this.queued = queued;
+            this.handover = handover;
+        }
     }
 
     private void refuseEntry(Refusal refusal, String caller, Mode next, StatusCode code, long pending, String reason,
@@ -938,11 +1048,15 @@ public class ManagementRoutes {
     private StatusResponse.Capture captureStatus(ClusterName cluster) {
         ObservedCapture observed = captures.observed(cluster);
         CaptureReport report = observed.report();
+        OutboxStatus status = OutboxStatus.of(observed, versions.keycloak(cluster));
+        OutboxSummary outbox = status.counts();
+        var counts = outbox == null ? null : new StatusResponse.Outbox(outbox.pending(), outbox.deadLetters(),
+                outbox.oldestCreatedAt() == null ? null : Math.max(0, System.currentTimeMillis() - outbox.oldestCreatedAt()));
         if (report == null || !observed.reachable()) {
-            return new StatusResponse.Capture(false, null, null, null, null);
+            return new StatusResponse.Capture(false, null, null, null, null, counts, status.state());
         }
         return new StatusResponse.Capture(observed.reachable(), report.record().state(), report.stored(), report.ageMillis(),
-                report.refreshIntervalMillis());
+                report.refreshIntervalMillis(), counts, status.state());
     }
 
     private void capture(RoutingContext ctx) {
@@ -1004,6 +1118,178 @@ public class ManagementRoutes {
     }
 
     record CaptureResponse(CaptureState capture, Map<ClusterName, StatusResponse.Capture> targets) {
+    }
+
+    private void route(RoutingContext ctx) {
+        synchronized (cutoverRun.stateChange()) {
+            changeRoute(ctx);
+        }
+    }
+
+    private static final String ROUTE_CHANGE_WAITS = "a choice of the route direct waits for the queues and the nodes";
+    private static final String WAIT_THEN_REQUEST = "wait for that request to finish, read the status, then request again";
+
+    private void changeRoute(RoutingContext ctx) {
+        String caller = caller(ctx);
+        CaptureRoute next;
+        try {
+            JsonNode route = mapper.readTree(ctx.body().buffer().getBytes()).get("route");
+            if (route == null || !route.isTextual()) {
+                throw new IllegalArgumentException("no route");
+            }
+            next = CaptureRoute.fromWireValue(route.asText());
+        } catch (IOException | RuntimeException e) {
+            reject(ctx, "missing or unknown route, use proxy or direct");
+            return;
+        }
+        CaptureRoute previous = modes.current().route();
+        if (cutoverRun.routeChangeWaiting()) {
+            new Refusal(ctx, "Route change", caller, previous + " -> " + next).conflict(StatusCode.ROUTE_CHANGE_RUNNING, ROUTE_CHANGE_WAITS, WAIT_THEN_REQUEST);
+            return;
+        }
+        if (next == CaptureRoute.DIRECT) {
+            var unmet = RouteCheck.directRefusals(readiness::isReady, nodeReports::reports, nodeReports::summary);
+            if (!unmet.isEmpty()) {
+                LOG.warnf("Route change by %s refused: %s -> %s: %s", caller, previous, next,
+                        unmet.stream().map(RouteCheck.Unmet::describe).collect(Collectors.joining("; ")));
+                var nodes = new JsonArray();
+                unmet.forEach(u -> nodes.add(u.describe()));
+                ctx.response().setStatusCode(409).putHeader(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .end(new JsonObject().put("code", StatusCode.ROUTE_NOT_READY.name())
+                                .put("reason", "the direct route needs both clusters ready and every node reaching the other cluster")
+                                .put("nodes", nodes)
+                                .put("next", "check that the extension's peer-url of each cluster leads to the other cluster, wait for the next node reports, and request again")
+                                .encode());
+                return;
+            }
+        }
+        if (next != previous) {
+            try {
+                modes.setRoute(next);
+            } catch (StateStore.StateWriteException e) {
+                LOG.warnf("Route change by %s refused: %s -> %s: %s; the previous route stays", caller, previous, next, e.getMessage());
+                refuse(ctx, 503, StatusCode.STATE_FILE_NOT_WRITABLE, e.getMessage(), "make the state directory writable and request again");
+                return;
+            }
+            cutoverRun.advanceRouteSwitch();
+            // the nodes switch to direct once the queues are empty; a drain or an entry step takes effect after it (R-PRX-114)
+            if (next == CaptureRoute.DIRECT && cutoverRun.entering() == null && !modes.current().mode().draining()) {
+                waitForDirect(ctx, caller, previous);
+                return;
+            }
+            LOG.infof("Route change by %s: %s -> %s", caller, previous, next);
+        }
+        answerRoute(ctx, next);
+    }
+
+    private void answerRoute(RoutingContext ctx, CaptureRoute next) {
+        pushAndWait();
+        var targets = new EnumMap<ClusterName, StatusResponse.Capture>(ClusterName.class);
+        for (ClusterName cluster : ClusterName.values()) {
+            targets.put(cluster, captureStatus(cluster));
+        }
+        try {
+            ctx.response().putHeader(HttpHeaders.CONTENT_TYPE, "application/json")
+                    .end(mapper.writeValueAsString(new RouteResponse(next, targets)));
+        } catch (JsonProcessingException e) {
+            ctx.fail(e);
+        }
+    }
+
+    private void pushAndWait() {
+        try {
+            captures.pushAll().toCompletionStage().toCompletableFuture().get(config.readiness().timeout().toMillis() + 1000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            LOG.debugf("Waiting for the capture endpoints failed: %s", e.toString());
+        }
+    }
+
+    /**
+     * Waits without blocking until the nodes are confirmed on {@code direct}, then answers; at the bound of the entry step, or when the caller
+     * closed the connection, it writes {@code proxy} back and refuses with the queues or the nodes it waited for (R-PRX-114).
+     * Call it under {@link CutoverRun#stateChange()}.
+     */
+    private void waitForDirect(RoutingContext ctx, String caller, CaptureRoute previous) {
+        cutoverRun.beginRouteChange();
+        long deadline = System.nanoTime() + cutoverRun.entryLimit().toNanos();
+        vertx.setPeriodic(ENTRY_POLL_MILLIS, timer -> {
+            boolean gone = ctx.response().closed();
+            cutoverRun.advanceRouteSwitch();
+            if (cutoverRun.routeSwitch() != CutoverRun.RouteSwitch.DIRECT && !gone && System.nanoTime() < deadline) {
+                return;
+            }
+            vertx.cancelTimer(timer);
+            vertx.<Void>executeBlocking(() -> {
+                synchronized (cutoverRun.stateChange()) {
+                    try {
+                        finishDirectChoice(ctx, caller, previous, gone);
+                    } finally {
+                        cutoverRun.endRouteChange();
+                    }
+                }
+                return null;
+            }, false).onFailure(e -> {
+                LOG.warnf(e, "Route change by %s: %s -> DIRECT failed", caller, previous);
+                cutoverRun.endRouteChange();
+                if (!ctx.response().ended()) {
+                    ctx.fail(e);
+                }
+            });
+        });
+    }
+
+    private void finishDirectChoice(RoutingContext ctx, String caller, CaptureRoute previous, boolean gone) {
+        cutoverRun.advanceRouteSwitch();
+        CutoverRun.RouteSwitch phase = cutoverRun.routeSwitch();
+        if (phase == CutoverRun.RouteSwitch.DIRECT) {
+            LOG.infof("Route change by %s: %s -> DIRECT", caller, previous);
+            if (!gone) {
+                answerRoute(ctx, CaptureRoute.DIRECT);
+            }
+            return;
+        }
+        StatusCode code;
+        String reason;
+        String nextStep;
+        if (phase == CutoverRun.RouteSwitch.EMPTYING) {
+            long seconds = cutoverRun.entryLimit().toSeconds();
+            var queues = new ArrayList<String>();
+            cutoverRun.queues().forEach((cluster, stats) -> {
+                if (stats.pending() + stats.inFlight() > 0) {
+                    queues.add(cluster + " has " + stats.pending() + " pending and " + stats.inFlight() + " in-flight batches");
+                }
+            });
+            code = StatusCode.QUEUE_NOT_EMPTY;
+            reason = "the queues did not empty within " + seconds + " seconds: " + String.join(", ", queues);
+            nextStep = "read the status for the queues and the failed batches of both clusters, wait until both queues are empty, then request again";
+        } else {
+            code = StatusCode.ROUTE_NOT_CONFIRMED;
+            reason = "the nodes did not report the route direct within " + cutoverRun.entryLimit().toSeconds() + " seconds: "
+                    + String.join("; ", cutoverRun.routeReportsUnmet(CaptureRoute.DIRECT));
+            nextStep = "check that both capture endpoints and their nodes are reachable and that each node reports, then request again";
+        }
+        try {
+            modes.setRoute(previous);
+        } catch (StateStore.StateWriteException e) {
+            LOG.warnf("Route change by %s: %s -> DIRECT cannot write the route %s back: %s", caller, previous, previous, e.getMessage());
+            if (!gone) {
+                refuse(ctx, 503, StatusCode.STATE_FILE_NOT_WRITABLE, e.getMessage(), "make the state directory writable and request again");
+            }
+            return;
+        }
+        cutoverRun.advanceRouteSwitch();
+        pushAndWait();
+        if (gone) {
+            LOG.warnf("Route change by %s abandoned: %s -> DIRECT: the caller closed the connection; the previous route stays", caller, previous);
+            return;
+        }
+        LOG.warnf("Route change by %s refused: %s -> DIRECT: %s; the previous route stays", caller, previous, reason);
+        refuse(ctx, 409, code, reason, nextStep);
+    }
+
+    record RouteResponse(CaptureRoute route, Map<ClusterName, StatusResponse.Capture> targets) {
     }
 
     private void clearTimeline(RoutingContext ctx) {

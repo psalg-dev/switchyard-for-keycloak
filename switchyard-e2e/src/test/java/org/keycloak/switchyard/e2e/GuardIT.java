@@ -72,6 +72,14 @@ class GuardIT {
         }
         awaitDelivered();
 
+        if (E2eSettings.atLeast(E2eSettings.load().blueVersion(), "26.7.0")) {
+            // R-SPI-72: from Keycloak 26.7 on the batch waits in the outbox, which the relay sends once the lock is free
+            List<String> outboxed = blue.logs().lines().filter(line -> line.contains("Guard timed out") && line.contains(sid)).toList();
+            assertFalse(outboxed.isEmpty(), "the line of the timed-out guard");
+            assertTrue(outboxed.stream().allMatch(line -> line.contains("writing it to the outbox")), "the batch in the outbox: " + outboxed);
+            assertNotNull(session(environment.greenNode(), user.id(), sid), "the relayed batch reaches GREEN");
+            return;
+        }
         List<String> warnings = guardLines(blue, user).stream().filter(line -> line.contains("Guard timed out")).toList();
         assertFalse(warnings.isEmpty(), "the WARN line of the unguarded send");
         assertTrue(warnings.stream().allMatch(line -> line.contains("WARN") && line.contains("to resync, send {\"users\":[],\"sessions\":[{\"id\":\"" + sid + "\",\"userId\":\"" + user.id() + "\"}]}")),

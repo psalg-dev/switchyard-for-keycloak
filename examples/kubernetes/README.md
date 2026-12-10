@@ -100,7 +100,8 @@ The public host name is the proxy's Service name inside the cluster, `proxy.swit
    ```
 
    The Job needs what steps 1 to 5 create: Switchyard awake, and `BLUE` and `GREEN` running and ready, with `GREEN` on a clone of `BLUE`.
-   It switches to `GREEN` and back, and leaves the proxy in mode `BLUE`.
+   It switches to `GREEN` and back, waits until the nodes of both clusters report that they reach the other cluster over TLS, chooses the direct route and returns to the proxy route, verifying that the nodes of both clusters report each one, and leaves the proxy in mode `BLUE` with the route `proxy`.
+   It refuses to start while the route is `direct`.
 
 The [Compose example's walkthrough](../compose/README.md#walkthrough-an-upgrade-and-a-rollback) shows an upgrade and a rollback by hand; the requests are the same, through the port forward of step 4.
 Remove everything with `kubectl delete namespace switchyard`; the Operator's definitions stay in the cluster until you delete the four definitions in the group `k8s.keycloak.org`.
@@ -125,6 +126,10 @@ The options are the Compose example's, set the Operator's way; its [guide](../co
   `spec.truststores` adds the authority, and `spec.startOptimized` starts the image that `kc.sh build` prepared.
 - The extension's options are `additionalOptions`, with the secret and the encryption key read from a Secret.
   The same shared secret and the same encryption key go on both clusters, and the proxy gets the secret only.
+- The extension's `peer-url` is `https://kc-green:8443` on `BLUE` and `https://kc-blue:8443` on `GREEN`: the Services `kc-blue` and `kc-green` in the shared namespace, whose certificates name them, and the `ca` Secret in `spec.truststores` lets each cluster trust the other's.
+  The setting makes the direct route available but does not choose it; the proxy route stays in use until you choose `direct`, for example with `curl` and a `POST` of `{"route":"direct"}` to `/q/switchyard/route` on the management port (the port-forward of step 3 reaches it), and `{"route":"proxy"}` returns.
+  Neither cluster waits for the other: `BLUE` starts first, its peer check fails and the proxy refuses `direct` with `ROUTE_NOT_READY` until `GREEN` is ready and its nodes have reported.
+  With clusters in separate namespaces, use the Service names that resolve there, an endpoint that reaches the other cluster's ready nodes, and a certificate that names it.
 - The Services `kc-blue` and `kc-green` give the proxy the names in the clusters' certificates; the Operator's own Services are named `kc-blue-service` and `kc-green-service`.
 - Each custom resource has its own discovery Service, `kc-blue-discovery` and `kc-green-discovery`, which keeps the cache clusters apart; the clone's cleanup is defence in depth.
 - The proxy keeps its state file on the PersistentVolumeClaim `proxy-state`, so a restarted pod routes to the right cluster.

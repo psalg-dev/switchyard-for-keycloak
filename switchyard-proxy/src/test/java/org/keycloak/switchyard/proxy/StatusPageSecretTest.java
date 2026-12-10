@@ -49,7 +49,7 @@ class StatusPageSecretTest {
             String body = response.body();
             assertTrue(body.contains("<h1>Switchyard</h1>") && body.contains("<img src=\"/switchyard.svg\""), body);
             assertTrue(body.contains("The proxy runs."), body);
-            for (String hidden : new String[] {"BLUE", "GREEN", "Mode", "capture", "Pending", "Delivered", "localhost", "<table", "refresh"}) {
+            for (String hidden : new String[] {"BLUE", "GREEN", "Mode", "capture", "Pending", "Delivered", "localhost", "<table", "refresh", "Replication", "outbox", "Outbox", "Dead letters", "Direct send", "route"}) {
                 assertFalse(body.contains(hidden), hidden);
             }
         }
@@ -60,5 +60,6 @@ class StatusPageSecretTest {
     void withTheSecretThePageShowsInFull() throws Exception {
         String body = get("/", "Bearer test-secret-at-least-32-bytes-long").body();
         assertTrue(body.contains("<strong>BLUE</strong>") && body.contains("<th>Pending batches</th>") && body.contains("<th>Delivered</th>"), body);
+        assertTrue(body.contains("<th>Pending outbox entries</th>") && body.contains("<th>Dead letters</th>") && body.contains("Direct send attempts observed"), body);
     }
 }

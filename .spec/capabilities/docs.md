@@ -3,7 +3,7 @@
 Status: living; moved from the specs 002 to 006, 008, 009, 013, 015, 018, 024 and 67026 (`D-278`).
 
 This is the current contract of the user-facing documentation: `README.md`, `SECURITY.md` and the pages in `docs/` that operators, application owners, security reviewers and evaluators read, apart from the spike reports.
-It collects the documentation requirements of [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [024](../specs/024-security-review/spec.md) and [67026](../specs/67026-context-path/spec.md), restated as the docs hold them now.
+It collects the documentation requirements of [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [024](../specs/024-security-review/spec.md), [026](../specs/026-durable-replication/spec.md) and [67026](../specs/67026-context-path/spec.md), restated as the docs hold them now.
 Those specs stay as they are, with a note that names what moved.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-DOC-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in a comment of the docs still resolves.
@@ -110,6 +110,7 @@ Out of scope:
   The section says, in operators' terms, that a replaced single-use object provider works when its order is below 100, and is bypassed with a `WARN` line when selected by option; and that a replaced session provider works when it keeps Keycloak's persistent sessions in the database.
 - **R-DOC-39** THE operations guide SHALL describe the freeze as the proxy enforces it: what it refuses and forwards, what an administrator and a resource server see, the unknown writes and how to find them while Switchyard sleeps, the rules file and its reload, and how to make an urgent edit while Switchyard records: the same edit on both clusters directly from the internal network, with explicit values where Keycloak would generate one, such as a client secret.
 - **R-DOC-44** THE architecture guide SHALL list the holds with what each request names, including the device and CIBA polls; THE operations guide and the page for application owners SHALL state how device and CIBA polls are held, which removed `L-19`; THE threat model SHALL describe that the headers the proxy sends are trusted by Keycloak from whoever reaches it, and that the IDs the holds read are unverified and only delay a request.
+- **R-DOC-60** THE operations guide SHALL describe the outbox, its calls and its dead letters, the routes and their choice, the handover in the drain, the clone step, the dependency on Keycloak's table, and that on Keycloak 26.6 a failed direct send is only logged where the proxy's queue would have kept it; THE architecture guide SHALL describe the outbox relay, the gate of `R-SPI-76` and the fence of the direct route; THE threat model SHALL cover the calls between the clusters.
 
 ### Operations guide: Kubernetes notes
 
@@ -205,4 +206,5 @@ Those that do are under their requirement.
   Two disagreements were open and are closed: the README's `L-4` needs no mention of the spill (`R-DOC-57`), and the operations guide now says a sleeping cluster keeps no capture record (`R-DOC-17`).
 - [024](../specs/024-security-review/spec.md) restated `R-DOC-52` for the heap of the batches in memory, with `D-289`.
 - The ZIP's examples leave out their checkout-only parts, such as the developer mode (`R-DOC-59`).
+- [026](../specs/026-durable-replication/spec.md) added the outbox, the routes and their switch to the operations guide, the architecture guide and the threat model (`R-DOC-60`).
 - [67026](../specs/67026-context-path/spec.md) added Keycloak on a context path to the operations guide (`R-DOC-6760`).

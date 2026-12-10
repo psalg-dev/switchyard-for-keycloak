@@ -6,7 +6,7 @@ metadata:
   name: smoke-test
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 600
+  activeDeadlineSeconds: 1200
   template:
     spec:
       restartPolicy: Never

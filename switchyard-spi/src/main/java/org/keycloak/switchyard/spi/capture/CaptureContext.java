@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.keycloak.switchyard.spi.capture;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -57,6 +58,9 @@ import org.keycloak.switchyard.common.UserLogout;
 import org.keycloak.switchyard.common.UserUpsert;
 import org.keycloak.switchyard.spi.ItemCipher;
 import org.keycloak.switchyard.spi.Switchyard;
+import org.keycloak.switchyard.spi.outbox.Outbox;
+import org.keycloak.switchyard.spi.outbox.OutboxEntries;
+import org.keycloak.switchyard.spi.outbox.OutboxEntry;
 import org.keycloak.switchyard.spi.singleuse.ParKeys;
 import org.keycloak.util.TokenUtil;
 import org.keycloak.utils.KeycloakSessionUtil;
@@ -552,6 +556,7 @@ public final class CaptureContext {
             }
         }
         Guard guard = dispatcher.guard();
+        outboxed = null;
         try {
             if (users.isEmpty() && sessions.isEmpty()) {
                 // R-SPI-43: only single-use records and stored events, which name no user or session
@@ -562,11 +567,19 @@ public final class CaptureContext {
             }
         } catch (RuntimeException e) {
             Tracing.outcome(Span.current(), "capture_failed");
-            dispatcher.captureFailed(realmId, targets.keySet().toString(), e);
+            if (outboxed != null) {
+                // R-SPI-84: the entries did not commit
+                dispatcher.outboxFailed(outboxed, e);
+            } else {
+                dispatcher.captureFailed(realmId, targets.keySet().toString(), e);
+            }
         }
     }
 
     private enum Mode { GUARDED, WITHOUT_ROWS, TIMED_OUT }
+
+    // the batch whose entries the guard's transaction wrote, which its commit has yet to keep (R-SPI-84)
+    private BatchSummary outboxed;
 
     // Without rows, nothing is locked, so the session reads fall back to the session provider.
     private void send(KeycloakSession guarded, RealmModel realm, Guard.Rows rows, Mode mode) {
@@ -584,6 +597,8 @@ public final class CaptureContext {
             BatchSummary summary = BatchSummary.of(batchId, realm.getName(), batch.items());
             ClusterName source = dispatcher.config().cluster();
             Tracing.describe(span, batchId, realm.getName(), source, source.peer(), Version.VERSION, batch.items(), mode == Mode.GUARDED);
+            Outbox outbox = dispatcher.outbox();
+            boolean durable = outbox.durable();
             switch (mode) {
                 case WITHOUT_ROWS -> {
                     span.addEvent("switchyard.guard.without_rows");
@@ -591,16 +606,80 @@ public final class CaptureContext {
                 }
                 case TIMED_OUT -> {
                     span.addEvent("switchyard.guard.timed_out");
-                    dispatcher.guardTimedOut(summary);
+                    dispatcher.guardTimedOut(summary, durable);
+                    if (durable) {
+                        // R-SPI-72: a send without the lock could overtake the holder's
+                        if (outbox(guarded, batch, items, summary, "the race guard's lock was not taken within the dispatch timeout")) {
+                            Tracing.outcome(span, "outbox");
+                        }
+                        return;
+                    }
                 }
                 case GUARDED -> {
                 }
             }
-            Tracing.outcome(span, dispatcher.send(summary, body));
+            if (durable) {
+                Set<String> pending = pendingOwners(guarded, outbox, items, summary);
+                if (pending == null) {
+                    return;
+                }
+                if (!pending.isEmpty()) {
+                    // R-SPI-76: the relay's send is the next one of these entities
+                    dispatcher.heldBack(summary, pending.size());
+                    if (outbox(guarded, batch, items, summary, "held back by pending outbox entries")) {
+                        Tracing.outcome(span, "outbox");
+                    }
+                    return;
+                }
+            }
+            Dispatcher.Sent sent = dispatcher.send(summary, body, durable);
+            Tracing.outcome(span, sent.outcome());
+            if (durable && sent.failed()) {
+                outbox(guarded, batch, items, summary, sent.reason(), sent.retryAt());
+            }
         } catch (RuntimeException | JsonProcessingException e) {
             Tracing.outcome(Span.current(), "capture_failed");
             dispatcher.captureFailed(realm.getName(), targets.keySet().toString(),
                     e instanceof RuntimeException r ? r : new IllegalStateException(e));
+        }
+    }
+
+    // null when the query failed, which leaves the transaction unusable, so the batch is logged (R-SPI-84)
+    private Set<String> pendingOwners(KeycloakSession guarded, Outbox outbox, List<SwitchyardPayload> items, BatchSummary summary) {
+        try {
+            return outbox.pendingOwners(guarded, OutboxEntries.owners(items));
+        } catch (RuntimeException e) {
+            guarded.getTransactionManager().setRollbackOnly();
+            Tracing.outcome(Span.current(), "capture_failed");
+            dispatcher.outboxFailed(summary, e);
+            return null;
+        }
+    }
+
+    // R-SPI-72: in the guard's transaction, which commits the entries before it releases the lock; false when the write failed
+    private boolean outbox(KeycloakSession guarded, SwitchyardBatch batch, List<SwitchyardPayload> items, BatchSummary summary,
+            String reason) {
+        return outbox(guarded, batch, items, summary, reason, null);
+    }
+
+    private boolean outbox(KeycloakSession guarded, SwitchyardBatch batch, List<SwitchyardPayload> items, BatchSummary summary,
+            String reason, Instant retryAt) {
+        Span span = Span.current();
+        try {
+            OutboxEntries.Metadata metadata = new OutboxEntries.Metadata(Tracing.traceparent(), reason);
+            Instant capturedAt = Instant.ofEpochMilli(Time.currentTimeMillis());
+            Instant nextAttemptAt = retryAt == null ? capturedAt : retryAt;
+            List<OutboxEntry.New> entries = OutboxEntries.of(realmId, batch, items, metadata, capturedAt, nextAttemptAt);
+            dispatcher.outbox().write(guarded, entries);
+            dispatcher.metrics().outboxWritten(entries.size());
+            outboxed = summary;
+            span.addEvent("switchyard.outbox.written");
+            return true;
+        } catch (RuntimeException e) {
+            guarded.getTransactionManager().setRollbackOnly();
+            Tracing.outcome(span, "capture_failed");
+            dispatcher.outboxFailed(summary, e);
+            return false;
         }
     }
 

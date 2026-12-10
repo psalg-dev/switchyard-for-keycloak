@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.proxy.common.Mode;
@@ -327,13 +328,26 @@ class FileStateStoreTest {
         assertEquals("2026-01-02T03:04:05Z", json.get("changedAt").asText());
         assertEquals("cutover", json.get("changedBy").asText());
         assertEquals(1, json.get("timeline").get("entries").size());
-        assertEquals(9, json.size());
+        assertEquals(10, json.size());
+        assertEquals("proxy", json.get("route").asText());
         assertFalse(json.get("running").asBoolean());
         assertTrue(tempFiles(dir).isEmpty());
 
         var again = FileStateStore.open(dir, Mode.BLUE, CLOCK);
         assertEquals(store.current(), again.current());
         assertEquals(Mode.DRAINING_TO_GREEN, again.current().mode());
+    }
+
+    @Test
+    void keepsTheChosenRouteAcrossStartsAndReadsAFileWithoutOneAsProxy() throws IOException {
+        var store = FileStateStore.open(dir, Mode.BLUE, CLOCK);
+        assertEquals(CaptureRoute.PROXY, store.current().route());
+        store.setRoute(CaptureRoute.DIRECT);
+        assertEquals("direct", new ObjectMapper().readTree(file().toFile()).get("route").asText());
+        assertEquals(CaptureRoute.DIRECT, FileStateStore.open(dir, Mode.BLUE, CLOCK).current().route());
+
+        Files.writeString(file(), "{\"formatVersion\":2,\"mode\":\"BLUE\"}");
+        assertEquals(CaptureRoute.PROXY, FileStateStore.open(dir, Mode.BLUE, CLOCK).current().route());
     }
 
     @Test

@@ -61,8 +61,28 @@ groups:
           summary: "The proxy lost parked keys of {{ $labels.source }}"
           description: "The proxy could not keep the keys of snapshots that {{ $labels.source }} wrote while it was behind its spill, so they stay stale on the other cluster. Check the disk of the spill directory and the proxy's log, then resync the users and sessions it names."
 
+      # The nodes of a cluster read the same outbox, so the rules take the maximum of their gauges, not the sum.
+      # A cluster without a gauge has no value, so the rules never turn it into zero: no alert fires for it, and an alert that fired resolves
+      # when its series goes missing, which does not mean the outbox is healthy.
+      - alert: SwitchyardOutboxDeadLetter
+        expr: max by (cluster) (switchyard_outbox_entries{scope="cluster",status="dead_letter"}) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "The outbox of {{ $labels.cluster }} holds a dead letter"
+          description: "Changes of {{ $labels.cluster }} could not be sent to the other cluster, which differs until you requeue or remove them. List them under /admin/realms/<realm>/switchyard/outbox, check the Keycloak log for the reason, then requeue or resync."
+
   - name: switchyard-warning
     rules:
+      - alert: SwitchyardOutboxPendingTooOld
+        expr: max by (cluster) (switchyard_outbox_oldest_pending_age_seconds{scope="cluster"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A change of {{ $labels.cluster }} has waited more than a minute in its outbox"
+          description: "The oldest pending outbox entry of {{ $labels.cluster }} is {{ $value | humanizeDuration }} old. Check that the destination, the proxy or the other cluster, is ready, and the nodes' log for failed sends."
+
       - alert: SwitchyardSendTimeouts
         expr: |
           sum by (cluster) (increase(switchyard_capture_send_failures_total{outcome="timeout"}[10m]))

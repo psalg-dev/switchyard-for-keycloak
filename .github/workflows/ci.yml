@@ -50,11 +50,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         # the head of the newest successful run on the branch, so the changes of a failed or cancelled run are tested again;
-        # a head that a force-push removed from the history is skipped, as it cannot be compared
+        # a head that a force-push removed from the history is skipped, as it cannot be compared;
+        # filtered by the conclusion here, as the API's status filter can miss recent runs for hours
         run: |
           sha=""
-          for candidate in $(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch "$GITHUB_REF_NAME" --status success -L 50 \
-            --json headSha,event -q '.[] | select(.event == "push" or .event == "workflow_dispatch") | .headSha'); do
+          for candidate in $(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch "$GITHUB_REF_NAME" -L 50 --json headSha,event,conclusion \
+            -q '.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")) | .headSha'); do
             if git merge-base --is-ancestor "$candidate" "$GITHUB_SHA" 2>/dev/null; then
               sha=$candidate
               break

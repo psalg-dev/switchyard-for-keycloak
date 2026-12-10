@@ -54,6 +54,7 @@ public class Deliverer {
     private final ClusterVersions versions;
     private final Tracing tracing;
     private final QueueMetrics metrics;
+    private final ParkedKeyResync resync;
     private final WebClient client;
     private final Map<ClusterName, AtomicInteger> slots = new EnumMap<>(ClusterName.class);
     private final RateLimitedLog failureLog = new RateLimitedLog(LOG);
@@ -62,7 +63,7 @@ public class Deliverer {
 
     @Inject
     public Deliverer(Vertx vertx, SwitchyardConfig config, SwitchyardEventStore store, ObjectMapper mapper, ClusterVersions versions, Tracing tracing,
-            QueueMetrics metrics) {
+            QueueMetrics metrics, ParkedKeyResync resync) {
         this.vertx = vertx;
         this.config = config;
         this.store = store;
@@ -70,6 +71,7 @@ public class Deliverer {
         this.versions = versions;
         this.tracing = tracing;
         this.metrics = metrics;
+        this.resync = resync;
         var clientOptions = new WebClientOptions();
         this.client = WebClient.wrap(HttpClients.create(vertx, clientOptions,
                 new PoolOptions().setHttp1MaxSize(config.delivery().concurrency()),
@@ -210,14 +212,23 @@ public class Deliverer {
             metrics.attempt(target, DeliveryOutcome.FAILED);
             LOG.warnf("Gave up delivering batch %s (seqId %d) to cluster %s: %s; to resync, send %s",
                     batch.batchId(), batch.seqId(), target, batch.reason(), resyncJson(batch));
+            toOutbox(batch);
         }
     }
 
-    /** R-PRX-79: a batch whose write to the target's spill failed is counted as failed, as a batch given up is, and logged with its resync body. */
+    /** R-PRX-79: a batch whose write to the target's spill failed is counted as failed, as a batch given up is, and logged with its resync body and sent to the outbox. */
     private void writeFailed(ClusterName target, FailedBatch batch) {
         metrics.attempt(target, DeliveryOutcome.FAILED);
         LOG.warnf("Gave up spilling batch %s (seqId %d) for cluster %s: %s; to resync, send %s",
                 batch.batchId(), batch.seqId(), target, batch.reason(), resyncJson(batch));
+        toOutbox(batch);
+    }
+
+    /** R-DLV-20: the source's extension writes outbox entries for the dropped batch's users and sessions, which heals the batch from the source's current state. */
+    private void toOutbox(FailedBatch batch) {
+        if (batch.sourceCluster() != null && batch.resync() != null) {
+            resync.requestOutbox(batch.sourceCluster(), batch.realm(), batch.resync());
+        }
     }
 
     private String resyncJson(FailedBatch batch) {

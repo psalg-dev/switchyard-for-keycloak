@@ -1,4 +1,4 @@
-<!-- Switchyard in one picture: the proxy sends the traffic to the active cluster and replays its changes on the other (D-251).
+<!-- Switchyard in one picture: the proxy sends traffic to the active cluster and, by default, replays its changes on the other (D-251).
      The slide's click is the switch: GREEN becomes active and the changes flow back to BLUE; the slide sets clicks: 1.
      The queue stays out of this overview, so the slide that numbers the batches introduces it. -->
 <script setup lang="ts">
@@ -12,14 +12,14 @@ const seg = (a: string, b: string, fwd: boolean) => fwd ? `M${a} L${b}` : `M${b}
 </script>
 
 <template>
-  <svg class="sy-hiw" viewBox="-4 -4 808 552" role="img" aria-label="Browsers and applications reach the Switchyard proxy, which sends their traffic to BLUE, the current version, and replays each change of BLUE on GREEN, the new version on a clone; after the switch, it sends the traffic to GREEN and replays GREEN's changes on BLUE">
+  <svg class="sy-hiw" viewBox="-4 -4 808 552" role="img" aria-label="Browsers and applications reach the Switchyard proxy, which sends their traffic to BLUE, the current version, and replays BLUE's changes on GREEN, the new version on a clone. After the switch, it sends the traffic to GREEN and replays GREEN's changes on BLUE">
     <defs>
       <marker id="sy-hiw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="head" /></marker>
     </defs>
     <rect class="box" x="290" y="0" width="220" height="84" rx="14" /><text x="400" y="36">Browsers and</text><text x="400" y="68">applications</text>
     <line class="line" x1="400" y1="84" x2="400" y2="136" />
     <rect class="box" x="290" y="140" width="220" height="400" rx="14" /><text class="name" x="400" y="190">Switchyard</text><text class="name" x="400" y="222">proxy</text>
-    <text class="small" x="400" y="430">replays each</text><text class="small" x="400" y="458">change on the</text><text class="small" x="400" y="486">other cluster</text>
+    <text class="small" x="400" y="430">replays changes</text><text class="small" x="400" y="458">on the other cluster</text><text class="small" x="400" y="486">by default</text>
     <path class="line" :class="{ off: green }" d="M290,270 L180,270" /><text class="lbl" x="235" y="256">traffic</text>
     <path class="line" :class="{ off: !green }" d="M510,270 L620,270" /><text class="lbl" x="565" y="256">traffic</text>
     <path class="line flow" :d="seg('160,370', '640,370', !green)" /><text class="lbl" x="225" y="356">changes</text><text class="lbl" x="575" y="356">changes</text>

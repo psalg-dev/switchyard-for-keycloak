@@ -4,7 +4,7 @@ Status: living; moved from the specs 001, 004, 006, 008, 009, 013, 015, 018, 019
 
 This is the current contract of the places where people try Switchyard and where its tests run: the developer sandbox and its helper scripts, the container environment that the sandbox and the end-to-end tests share, the rules every test follows, the tests that later features asked for, the Docker Compose example with its smoke test, and the Kubernetes example.
 Its code home is `dev/` (the sandbox's scripts and the helper scripts), the module `switchyard-e2e` (the shared environment and `SandboxMain` in `src/main`, the end-to-end tests, the `*IT` classes, in `src/test`), the module `switchyard-e2e-providers`, `examples/compose/` with `examples/smoke-test.sh`, `examples/kubernetes/`, `docs/sandbox.md`, and the developer guide's page [Testing](../../docs/development/testing.md).
-It collects the requirements `R-SBX-*`, `R-TST-*`, `R-CMP-*` and `R-K8S-*` of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [022](../specs/022-cutover-body/spec.md), [023](../specs/023-review-findings/spec.md), [025](../specs/025-proxy-packages/spec.md) and [67026](../specs/67026-context-path/spec.md), as they hold now, with the latest restatement of each.
+It collects the requirements `R-SBX-*`, `R-TST-*`, `R-CMP-*` and `R-K8S-*` of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [022](../specs/022-cutover-body/spec.md), [023](../specs/023-review-findings/spec.md), [025](../specs/025-proxy-packages/spec.md), [026](../specs/026-durable-replication/spec.md) and [67026](../specs/67026-context-path/spec.md), as they hold now, with the latest restatement of each.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-SBX-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -91,6 +91,7 @@ Out of scope:
 - **R-SBX-20** (withdrawn): no helper script waits for the drain, since the proxy refuses a switch to a cluster with pending batches, and [009](../specs/009-hardening/spec.md) ends the drain on its own after a drain time (`D-164`).
 - **R-SBX-23** THE SYSTEM SHALL provide `dev/reload-rules.sh`, which calls the proxy's reload of the rules file (`R-CFG-13`) like the scripts of `R-SBX-10` and prints the rule and the error when the proxy refuses the file; THE sandbox guide SHALL name the file and the script.
 - **R-SBX-27** `dev/cutover.sh` SHALL send the body, and print it with the request as it does today.
+- **R-SBX-28** THE SYSTEM SHALL provide `dev/route.sh <direct|proxy>`, which chooses the route through the proxy (`R-PRX-110`), and `dev/outbox.sh <cluster> list|requeue|remove [id]`, which calls the administrator's calls of `R-APL-33` on `BLUE` or `GREEN` with the sandbox's admin login, both printing their requests as `R-SBX-19` says; THE sandbox guide SHALL name both scripts and walk through when to use them: a dead letter that the administrator requeues or removes before a cutover that `OUTBOX_NOT_EMPTY` refuses, and a choice of the direct route and its handover in a drain (user input).
 
 ### The sandbox guide
 
@@ -193,6 +194,12 @@ The constitution's rules apply to every test (`C-15`): each requirement has an a
   The proxy is a `Deployment` with one replica, `maxSurge: 1` and `maxUnavailable: 0`, a `ReadWriteMany` claim for the state directory, and startup, readiness and liveness probes on `/q/health/started`, `/q/health/ready` and `/q/health/live` of the management port over HTTPS.
   A rolling update replaces the proxy only while Switchyard sleeps (`D-60`, in [State and status](state-and-status.md#decisions)).
 
+### The examples' peers
+
+- **R-SBX-29** THE Compose and Kubernetes examples SHALL configure each cluster's peer URL to reach the other cluster over TLS, while keeping the proxy route as the default until the operator chooses direct routing.
+  THE examples' smoke tests SHALL wait for both clusters to report successful peer checks, then choose the direct route and return to the proxy route, verifying that both clusters report each chosen route.
+  THE examples' guides SHALL explain the peer URLs and how to choose the direct route, including that the peer is unreachable until the other cluster starts.
+
 ## Decisions
 
 Decisions that shape no single requirement.
@@ -281,6 +288,8 @@ The test environments and the sandbox wake Switchyard through the proxy right af
 | `R-TST-6721` | `KeycloakRootTest`, `ContextPathTest`; `ContextPathIT` (extended profile), run with `./mvnw -B verify -Pextended` on the default upgrade path |
 | `R-CMP-1` … `R-CMP-4` | the `compose` job, nightly and on a pull request that changes the example, and the guide's steps by hand |
 | `R-K8S-1` … `R-K8S-3`, `A-61` | the `kubernetes` job, nightly and on a pull request that changes the example; review of the notes' links |
+| `R-SBX-28` | `dev/ci.sh lint`; the scripts ran against the sandbox once, by hand |
+| `R-SBX-29` | `dev/ci.sh compose kubernetes` (including the Kubernetes import job before choosing the direct route) |
 
 ## History
 
@@ -301,3 +310,5 @@ The test environments and the sandbox wake Switchyard through the proxy right af
 - [025](../specs/025-proxy-packages/spec.md) shortened the tests' runtime (`R-TST-18` to `R-TST-20`), with `D-298` to `D-300`.
 - [67026](../specs/67026-context-path/spec.md) added the tests of Keycloak on a relative path (`R-TST-6721`), with `D-67305`, folded in above.
 - The proxy's tests moved to Awaitility (`D-236`) after a CI failure of `StatusTest`, on the user's decision.
+- [026](../specs/026-durable-replication/spec.md) added `dev/route.sh` and `dev/outbox.sh` with their walkthroughs, and the examples' peers with the route in their smoke test (`R-SBX-28`, `R-SBX-29`).
+- [029](../specs/029-node-departure/spec.md) verified the Kubernetes import job and direct-route smoke test with orderly departures (`R-SBX-29`).

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The mapping of Keycloak 26.8.2's OutboxEntryEntity and its table, for the stub that JpaOutboxTest runs against (D-41). -->
+<entity-mappings xmlns="https://jakarta.ee/xml/ns/persistence/orm" version="3.2">
+    <entity class="org.keycloak.models.jpa.entities.OutboxEntryEntity" name="OutboxEntryEntity" access="PROPERTY">
+        <table name="OUTBOX_ENTRY">
+            <unique-constraint>
+                <column-name>ENTRY_KIND</column-name>
+                <column-name>OWNER_ID</column-name>
+                <column-name>CORRELATION_ID</column-name>
+            </unique-constraint>
+        </table>
+        <attributes>
+            <id name="id"><column name="ID" length="36"/></id>
+            <basic name="entryKind"><column name="ENTRY_KIND" nullable="false" length="64"/></basic>
+            <basic name="realmId"><column name="REALM_ID" nullable="false" length="36"/></basic>
+            <basic name="ownerId"><column name="OWNER_ID" nullable="false" length="64"/></basic>
+            <basic name="containerId"><column name="CONTAINER_ID" length="64"/></basic>
+            <basic name="correlationId"><column name="CORRELATION_ID" nullable="false" length="255"/></basic>
+            <basic name="entryType"><column name="ENTRY_TYPE" nullable="false" length="256"/></basic>
+            <basic name="payload"><column name="PAYLOAD" nullable="false" length="100000"/></basic>
+            <basic name="metadata"><column name="METADATA" length="100000"/></basic>
+            <basic name="status"><column name="STATUS" nullable="false" length="16"/><enumerated>STRING</enumerated></basic>
+            <basic name="attempts"><column name="ATTEMPTS" nullable="false"/></basic>
+            <basic name="nextAttemptAt"><column name="NEXT_ATTEMPT_AT" nullable="false"/></basic>
+            <basic name="lastError"><column name="LAST_ERROR" length="2048"/></basic>
+            <basic name="createdAt"><column name="CREATED_AT" nullable="false"/></basic>
+            <basic name="deliveredAt"><column name="DELIVERED_AT"/></basic>
+        </attributes>
+    </entity>
+</entity-mappings>

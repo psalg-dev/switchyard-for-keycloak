@@ -23,7 +23,10 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -51,6 +54,9 @@ import org.keycloak.provider.Provider;
 import org.keycloak.provider.ProviderFactory;
 import org.keycloak.provider.Spi;
 import org.keycloak.storage.federated.UserFederatedStorageProvider;
+import org.keycloak.switchyard.common.CaptureRecord;
+import org.keycloak.switchyard.common.CaptureRoute;
+import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.NodeReport;
 import org.keycloak.switchyard.common.WireHeaders;
 import org.keycloak.switchyard.spi.RateLimit;
@@ -70,6 +76,7 @@ public final class NodeReporter implements AutoCloseable {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     /** Half the proxy's clock tolerance: a report answered later may have reached the proxy late enough to read as a clock difference. */
     static final Duration LATE = Duration.ofSeconds(1);
+    static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(1);
     // by name, since the revoked token SPI exists only from Keycloak 26.7 (D-41)
     private static final Set<String> WRAPPED = Set.of(UserProvider.class.getName(), UserFederatedStorageProvider.class.getName(),
             EventStoreProvider.class.getName(), SingleUseObjectProvider.class.getName(), "org.keycloak.models.RevokedTokenProvider");
@@ -82,6 +89,10 @@ public final class NodeReporter implements AutoCloseable {
     private final Dispatcher dispatcher;
     private final URI url;
     private final HttpClient http;
+    private final PeerProbe peerProbe;
+    private final Supplier<NodeReport> buildReport;
+    private final Consumer<NodeReport> sendReport;
+    private final Object lifecycle = new Object();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "switchyard-node-report");
         thread.setDaemon(true);
@@ -90,24 +101,42 @@ public final class NodeReporter implements AutoCloseable {
     private final AtomicBoolean queued = new AtomicBoolean();
     private final AtomicBoolean listening = new AtomicBoolean();
     private final RateLimit warnings = new RateLimit(Duration.ofMinutes(1), Clock.systemUTC());
+    private volatile CaptureRoute peerCheckedRoute;
     private volatile boolean failing;
     // only on the reporter's thread
     private boolean resending;
+    private boolean closing;
+    private NodeReport lastReport;
 
     public NodeReporter(KeycloakSessionFactory factory, Dispatcher dispatcher) {
         this.factory = factory;
         this.dispatcher = dispatcher;
         this.url = URI.create(dispatcher.config().proxyUrl().toString().replaceAll("/+$", "") + NODES_PATH);
+        this.peerProbe = new PeerProbe(dispatcher.config());
         this.http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(TIMEOUT).build();
+        this.buildReport = this::buildReport;
+        this.sendReport = this::send;
+    }
+
+    NodeReporter(Supplier<NodeReport> buildReport, Consumer<NodeReport> sendReport) {
+        this.factory = null;
+        this.dispatcher = null;
+        this.url = null;
+        this.peerProbe = null;
+        this.http = null;
+        this.buildReport = buildReport;
+        this.sendReport = sendReport;
     }
 
     /** Sends a report soon, on the reporter's own thread; a request for a report while one waits joins it. */
     public void trigger() {
-        if (queued.compareAndSet(false, true)) {
-            try {
-                executor.execute(this::run);
-            } catch (RejectedExecutionException e) {
-                queued.set(false);
+        synchronized (lifecycle) {
+            if (!closing && queued.compareAndSet(false, true)) {
+                try {
+                    executor.execute(this::run);
+                } catch (RejectedExecutionException e) {
+                    queued.set(false);
+                }
             }
         }
     }
@@ -115,17 +144,49 @@ public final class NodeReporter implements AutoCloseable {
     private void run() {
         queued.set(false);
         try {
-            send(KeycloakModelUtils.runJobInTransactionWithResult(factory, this::build));
+            synchronized (lifecycle) {
+                if (closing) {
+                    return;
+                }
+            }
+            NodeReport report = buildReport.get();
+            synchronized (lifecycle) {
+                if (closing) {
+                    return;
+                }
+                lastReport = report;
+            }
+            sendReport.accept(report);
         } catch (RuntimeException e) {
-            failed(e.toString());
+            if (dispatcher != null) {
+                failed(e.toString());
+            } else {
+                LOG.warnf("Cannot build or send the node report: %s", e.toString());
+            }
         }
+    }
+
+    private NodeReport buildReport() {
+        NodeReport report = KeycloakModelUtils.runJobInTransactionWithResult(factory, this::build);
+        if (shouldProbePeer(report.captureState(), report.route(), peerCheckedRoute)) {
+            PeerProbe.Result probe = peerProbe.probe();
+            dispatcher.peerReached(probe.reachable());
+            report = report.withPeerProbe(probe.reachable(), probe.checkedAt());
+            peerCheckedRoute = report.route();
+        }
+        return report;
+    }
+
+    static boolean shouldProbePeer(CaptureState state, CaptureRoute route, CaptureRoute lastCheckedRoute) {
+        return state == CaptureState.RECORDING || route != lastCheckedRoute;
     }
 
     private NodeReport build(KeycloakSession session) {
         SwitchyardConfig config = dispatcher.config();
         Membership membership = membership(session, this);
         List<NodeReport.CacheCluster> shared = sharedDatabase(membership);
-        return new NodeReport(config.cluster(), membership.nodeName(), dispatcher.capture().report().record().state(),
+        CaptureRecord record = dispatcher.capture().report().record();
+        return new NodeReport(config.cluster(), membership.nodeName(), record.state(), record.route(), config.peerUrl() != null, null, null,
                 dispatcher.capture().refreshIntervalMillis(), membership.cacheCluster(), membership.view(), shared,
                 facts(session.getKeycloakSessionFactory(), config), Time.currentTimeMillis());
     }
@@ -256,17 +317,19 @@ public final class NodeReporter implements AutoCloseable {
                 bypassed.add(name);
             }
         }
-        return facts(dispatcher.cipher().keyId(), config.dispatchTimeout().toMillis(), providers, bypassed);
+        return facts(dispatcher.cipher().keyId(), config.dispatchTimeout().toMillis(), providers, bypassed,
+                config.directApplyWindow().toMillis());
     }
 
     // R-STA-9: the versions of the extension's build and of Keycloak, which the proxy's preflight compares (R-STA-10)
-    static NodeReport.Facts facts(String keyId, long dispatchTimeoutMillis, Map<String, List<String>> providers, List<String> bypassed) {
-        return new NodeReport.Facts(Switchyard.VERSION, Version.VERSION, keyId, dispatchTimeoutMillis, providers, bypassed);
+    static NodeReport.Facts facts(String keyId, long dispatchTimeoutMillis, Map<String, List<String>> providers, List<String> bypassed,
+            long directApplyWindowMillis) {
+        return new NodeReport.Facts(Switchyard.VERSION, Version.VERSION, keyId, dispatchTimeoutMillis, providers, bypassed, directApplyWindowMillis);
     }
 
     private void send(NodeReport built) {
         // stamped when the request is made, not when the report was built, so a slow build is no clock difference
-        NodeReport report = built.withSentAt(Time.currentTimeMillis());
+        NodeReport report = built.withSentAt(Time.currentTimeMillis()).withDirectSends(dispatcher.directSends());
         HttpRequest request = HttpRequest.newBuilder(url)
                 .timeout(TIMEOUT)
                 .header("Content-Type", "application/json")
@@ -278,11 +341,14 @@ public final class NodeReporter implements AutoCloseable {
         long started = System.nanoTime();
         try {
             HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
+            // R-SPI-80: any answer shows the proxy reachable for the outbox relay
+            dispatcher.reached(true);
             if (response.statusCode() / 100 != 2) {
                 failed("the proxy responded " + response.statusCode());
                 return;
             }
         } catch (IOException e) {
+            dispatcher.reached(false);
             failed(e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage()));
             return;
         } catch (InterruptedException e) {
@@ -326,6 +392,47 @@ public final class NodeReporter implements AutoCloseable {
 
     @Override
     public void close() {
-        executor.shutdownNow();
+        close(null);
+    }
+
+    /** Stops both workers, waits at most one shared grace period, and sends the cached departure. */
+    public void close(OutboxRelay relay) {
+        NodeReport departure;
+        synchronized (lifecycle) {
+            if (closing) {
+                return;
+            }
+            closing = true;
+            departure = lastReport;
+            executor.shutdown();
+        }
+        if (relay != null) {
+            relay.stop();
+        }
+        long deadline = System.nanoTime() + SHUTDOWN_GRACE.toNanos();
+        boolean interrupted = false;
+        try {
+            awaitStopped(Math.max(0, deadline - System.nanoTime()));
+            if (relay != null) {
+                relay.awaitStopped(Math.max(0, deadline - System.nanoTime()));
+            }
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        try {
+            if (departure != null) {
+                sendReport.accept(departure.asDeparture());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Cannot send the node departure: %s", e.toString());
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    void awaitStopped(long timeoutNanos) throws InterruptedException {
+        executor.awaitTermination(timeoutNanos, TimeUnit.NANOSECONDS);
     }
 }

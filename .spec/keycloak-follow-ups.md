@@ -3,7 +3,7 @@
 Improvements to Keycloak that would let the SPI capture changes without reading state that Keycloak is about to remove, relying on a later snapshot, or wrapping Keycloak's classes.
 Some entries describe behaviour that looks accidental rather than designed; a later Keycloak version may change it, so the SPI and the operations guide name them explicitly.
 This is the current list across all milestones; entries keep their IDs, and an entry that Switchyard no longer needs moves to its own section with one line; the git history keeps its details.
-`KF-1` … `KF-12` were found while verifying the [002 spec](specs/002-single-upgrade/spec.md) against Keycloak 26.6.4 and 26.8.2, `KF-13` while reviewing the [003 spec](specs/003-multi-node/spec.md), `KF-14` while implementing the [005 spec](specs/005-completeness/spec.md), `KF-15` and `KF-16` while implementing the [006 spec](specs/006-federated-users/spec.md), and `KF-17` while implementing the [009 spec](specs/009-hardening/spec.md).
+`KF-1` … `KF-12` were found while verifying the [002 spec](specs/002-single-upgrade/spec.md) against Keycloak 26.6.4 and 26.8.2, `KF-13` while reviewing the [003 spec](specs/003-multi-node/spec.md), `KF-14` while implementing the [005 spec](specs/005-completeness/spec.md), `KF-15` and `KF-16` while implementing the [006 spec](specs/006-federated-users/spec.md), `KF-17` while implementing the [009 spec](specs/009-hardening/spec.md), and `KF-18` while planning the [026 spec](specs/026-durable-replication/spec.md).
 Each entry names the current behaviour, the workaround in Switchyard, the proposed improvement, and its status: open, filed upstream with the issue link, or resolved with the Keycloak version.
 None of them blocks a milestone; they are candidates for upstream issues.
 The limitations they would remove are in the [known limitations](known-limitations.md).
@@ -82,6 +82,11 @@ The limitations they would remove are in the [known limitations](known-limitatio
   - Backports: Switchyard may require a minimum patch release (`D-208`), so a backport of these changes to the patch releases of the supported minors lets Switchyard use them without waiting for a new minor.
   - Related: `AbstractUserSessionClusterListener` checks the default `UserSessionProvider` and `UserLoginFailureProvider` with `instanceof`, so with a wrapper as the default it silently ignores realm logout-all, realm removal and the login failure cluster events (26.6.4 and 26.8.2); it should fetch the provider by the factory's ID.
   - Status: the places where Keycloak reaches its own implementation (the cluster listener, the changelog transaction by a direct reference, and the event store, the realm provider and the session expiration by ID) are filed as keycloak/keycloak#55515, with the draft pull request keycloak/keycloak#55516 for Keycloak 27.0 and no backport; the `unwrap` proposal for the remaining casts of providers and factories is filed as keycloak/keycloak#55519, with the draft pull request keycloak/keycloak#55520, and models are not filed yet.
+
+- **KF-18** Keycloak 26.7 and later keep an outbox in the table `OUTBOX_ENTRY` for their shared signals, but offer it to extensions only through internal classes of the JPA model, `OutboxEntryEntity` and `OutboxStore`, whose drain claims rows without an owner lock and whose insert skips a row that exists for the same owner and correlation (26.8.2).
+  - Workaround: the extension writes its own JPQL on `OutboxEntryEntity`, compiled against a stub, with an entry kind of its own that Keycloak's drainer and purges leave alone (`D-301`, `A-86`); without the class, as on 26.6, it only logs a failed send.
+  - Proposal: an outbox SPI for extensions: insert, claim with a lock that skips rows other nodes hold, count by status and owner, and mark dead letters, for an entry kind that the extension owns, with the table's schema kept stable across minors.
+  - Status: open, not filed upstream.
 
 ## No longer needed
 

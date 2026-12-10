@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,8 +25,10 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.keycloak.switchyard.common.BatchSummary;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.ResyncRequest;
+import org.keycloak.switchyard.common.SwitchyardItem;
 import org.keycloak.switchyard.proxy.common.Mode;
 import org.keycloak.switchyard.proxy.common.QueuedBatch;
 import org.keycloak.switchyard.proxy.common.RateLimitedLog;
@@ -52,6 +56,15 @@ public class CutoverRun {
     /** How long the entry step waits for the batches queued at the request, and the age of a batch that refuses the request at once (R-DLV-13). */
     public static final Duration ENTRY_LIMIT = Duration.ofSeconds(10);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * Where the switch between the proxy and the direct route stands, kept in memory (R-PRX-114).
+     * {@code EMPTYING} keeps the nodes on {@code proxy} until both queues are empty, {@code CONFIRMING} has told them {@code direct} and waits for their reports,
+     * {@code DIRECT} is confirmed, and {@code LEAVING} has told them {@code proxy} and waits for their reports; {@code OFF} is any other time.
+     */
+    public enum RouteSwitch {
+        OFF, EMPTYING, CONFIRMING, DIRECT, LEAVING
+    }
 
     /** Decides the cluster of a request from the state at the moment it is counted. */
     @FunctionalInterface
@@ -113,11 +126,25 @@ public class CutoverRun {
     private volatile ForcedCutover forcedCutover;
     private volatile ClusterName entering;
     private volatile Duration entryLimit = ENTRY_LIMIT;
+    private volatile Runnable refreshCaptures = () -> {
+    };
+    private volatile Runnable pushCaptures = () -> {
+    };
+    private volatile Function<CaptureRoute, List<String>> routeReports = route -> List.of();
+    private final Object switching = new Object();
+    private volatile RouteSwitch routeSwitch = RouteSwitch.OFF;
+    private volatile boolean routeChangeWaiting;
     private ScheduledExecutorService ticker;
 
     void start(@Observes StartupEvent event) {
         synchronized (stateChange) {
             resume();
+        }
+        synchronized (switching) {
+            // a restarted proxy has no batch in flight toward the nodes' route, so one that chose direct need not tell them proxy first
+            if (routeSwitchWanted(modes.current()) && queuesEmpty()) {
+                routeSwitch = RouteSwitch.CONFIRMING;
+            }
         }
         ticker = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "switchyard-cutover");
@@ -193,12 +220,7 @@ public class CutoverRun {
         var items = pending.stream().flatMap(queued -> queued.batch().items().stream()).toList();
         ResyncRequest resync = BatchSummary.of(null, null, items).resync();
         forcedCutover = new ForcedCutover(clock.instant(), by, target, pending.size(), resync);
-        String body;
-        try {
-            body = MAPPER.writeValueAsString(resync);
-        } catch (JsonProcessingException e) {
-            body = "{}";
-        }
+        String body = resyncBody(resync);
         LOG.warnf("Forced cutover by %s to %s with %d pending batches; their changes can overwrite later ones of the same users, so to resync, send %s",
                 by, target, pending.size(), body);
     }
@@ -220,12 +242,128 @@ public class CutoverRun {
         return entering;
     }
 
+    /**
+     * The route the nodes use now: the one the operator chose, except that the entry step and the drain, the closing step included, use {@code proxy},
+     * so the chosen route returns when the mode becomes stable again (R-PRX-111, R-PRX-112).
+     */
+    public CaptureRoute routeInUse(StateStore.State state) {
+        if (entering != null || state.mode().draining()) {
+            return CaptureRoute.PROXY;
+        }
+        RouteSwitch phase = routeSwitch;
+        return state.route() == CaptureRoute.DIRECT && (phase == RouteSwitch.CONFIRMING || phase == RouteSwitch.DIRECT) ? CaptureRoute.DIRECT : CaptureRoute.PROXY;
+    }
+
+    public RouteSwitch routeSwitch() {
+        return routeSwitch;
+    }
+
+    /** Whether the ingestion delivers each batch before it answers, toward either cluster, because the nodes switch between the routes (R-PRX-114). */
+    public boolean switchingRoutes() {
+        RouteSwitch phase = routeSwitch;
+        return phase != RouteSwitch.OFF && phase != RouteSwitch.DIRECT;
+    }
+
+    private boolean routeSwitchWanted(StateStore.State state) {
+        return state.route() == CaptureRoute.DIRECT && entering == null && !state.mode().draining();
+    }
+
+    private boolean queuesEmpty() {
+        return Arrays.stream(ClusterName.values()).map(store::stats).allMatch(stats -> stats.pending() + stats.inFlight() == 0);
+    }
+
+    /** The queued batches of each cluster that are pending or in flight, for the refusal of a switch that did not finish (R-PRX-114). */
+    public Map<ClusterName, TargetStats> queues() {
+        var queues = new EnumMap<ClusterName, TargetStats>(ClusterName.class);
+        for (ClusterName cluster : ClusterName.values()) {
+            queues.put(cluster, store.stats(cluster));
+        }
+        return queues;
+    }
+
+    /** What keeps the nodes from reporting {@code route} now, empty when every capture record and live node does (R-PRX-114). */
+    public List<String> routeReportsUnmet(CaptureRoute route) {
+        return routeReports.apply(route);
+    }
+
+    /**
+     * Moves the switch on as far as the queues and the reports allow (R-PRX-114); the ticker and the route endpoint call it.
+     * The nodes stay on {@code proxy} until neither queue has a batch, then learn {@code direct}, and are confirmed once every live node reports it;
+     * a node that leaves {@code direct} is waited for the same way, as the proxy delivers before it answers until all use the route it names.
+     */
+    public void advanceRouteSwitch() {
+        synchronized (switching) {
+            RouteSwitch phase = routeSwitch;
+            if (!routeSwitchWanted(modes.current())) {
+                if (phase == RouteSwitch.CONFIRMING || phase == RouteSwitch.DIRECT) {
+                    routeSwitch = phase = RouteSwitch.LEAVING;
+                    LOG.info("The nodes switch to the proxy route: the proxy delivers each batch before it answers until every live node reports it");
+                    pushCaptures.run();
+                } else if (phase == RouteSwitch.EMPTYING) {
+                    routeSwitch = phase = RouteSwitch.OFF;
+                }
+                if (phase == RouteSwitch.LEAVING && routeReports.apply(CaptureRoute.PROXY).isEmpty()) {
+                    routeSwitch = RouteSwitch.OFF;
+                    LOG.info("The nodes send through the proxy");
+                }
+                return;
+            }
+            if (phase == RouteSwitch.OFF || phase == RouteSwitch.LEAVING) {
+                routeSwitch = phase = RouteSwitch.EMPTYING;
+                LOG.info("The nodes switch to the direct route: the proxy delivers each batch before it answers and keeps the nodes on the proxy route until both queues are empty");
+            }
+            if (phase == RouteSwitch.EMPTYING && queuesEmpty()) {
+                routeSwitch = phase = RouteSwitch.CONFIRMING;
+                pushCaptures.run();
+            }
+            if (phase == RouteSwitch.CONFIRMING && routeReports.apply(CaptureRoute.DIRECT).isEmpty()) {
+                routeSwitch = RouteSwitch.DIRECT;
+                LOG.info("The nodes send directly");
+            }
+        }
+    }
+
+    /** Whether a choice of the route {@code direct} waits for the queues and the nodes; read it under {@link #stateChange()}. */
+    public boolean routeChangeWaiting() {
+        return routeChangeWaiting;
+    }
+
+    /** Marks that a choice of {@code direct} waits; call it under {@link #stateChange()}. */
+    public void beginRouteChange() {
+        routeChangeWaiting = true;
+    }
+
+    public void endRouteChange() {
+        routeChangeWaiting = false;
+    }
+
+    /**
+     * Logs the resync body of a batch that the proxy answers as queued while the nodes use or move to the direct route, so a newer direct send
+     * can arrive before it (R-PRX-114, L-50).
+     */
+    public void warnAnsweredQueued(long seqId, ClusterName target, List<SwitchyardItem> items) {
+        if (routeSwitch != RouteSwitch.CONFIRMING && routeSwitch != RouteSwitch.LEAVING) {
+            return;
+        }
+        LOG.warnf("Batch %d for %s was answered before it was applied while the nodes switch between the routes, so a newer direct send can arrive before it; "
+                + "resync its users and sessions with this body: %s", seqId, target, resyncBody(BatchSummary.of(null, null, items).resync()));
+    }
+
+    private static String resyncBody(ResyncRequest resync) {
+        try {
+            return MAPPER.writeValueAsString(resync);
+        } catch (JsonProcessingException e) {
+            return "{}";
+        }
+    }
+
     /** Starts the entry step toward {@code target}; call it under {@link #stateChange()}. Returns false when another one runs. */
     public boolean beginEntry(ClusterName target) {
         if (entering != null) {
             return false;
         }
         entering = target;
+        advanceRouteSwitch();
         return true;
     }
 
@@ -264,6 +402,26 @@ public class CutoverRun {
             counters.put(cluster, new Timeline.Counters(stats.pending(), stats.delivered(), stats.failed(), stats.rejected()));
         }
         return counters;
+    }
+
+    /** Tells the entry checks how to refresh the capture reports, without depending on the ingestion layer (R-PRX-113). */
+    public void observeCaptureRefresh(Runnable refresh) {
+        refreshCaptures = refresh;
+    }
+
+    /** Tells the switch how to push the capture state to both clusters, without depending on the ingestion layer (R-PRX-114). */
+    public void observeCapturePush(Runnable push) {
+        pushCaptures = push;
+    }
+
+    /** Tells the switch how to read what keeps the nodes from reporting a route, without depending on the ingestion layer (R-PRX-114). */
+    public void observeRouteReports(Function<CaptureRoute, List<String>> unmet) {
+        routeReports = unmet;
+    }
+
+    /** Refreshes capture reports before the entry-time checks. */
+    public void refreshCaptureReports() {
+        refreshCaptures.run();
     }
 
     /** What the closing step waits for now, empty when it can switch (R-PRX-45). */
@@ -307,6 +465,7 @@ public class CutoverRun {
 
     private void tick() {
         try {
+            advanceRouteSwitch();
             if (!modes.current().closing(clock.instant())) {
                 return;
             }

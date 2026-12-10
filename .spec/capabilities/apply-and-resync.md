@@ -3,7 +3,7 @@
 Status: living; a capability file of the living specs (`D-278`).
 
 This is the current contract of how the Switchyard extension applies a batch that the proxy delivers to the target cluster, and how a resync brings the target level with the source again: the apply endpoint, the apply of each item type, the check of encrypted items, the guard against loops, the administrator's resync and the proxy's resync of parked keys.
-It collects the requirements `R-APL-*` and `R-RSY-*` of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [018](../specs/018-queue-spill/spec.md) and [023](../specs/023-review-findings/spec.md), and the requirements `R-SPI-*` of those specs that concern applying, as they hold now.
+It collects the requirements `R-APL-*` and `R-RSY-*` of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [018](../specs/018-queue-spill/spec.md), [023](../specs/023-review-findings/spec.md) and [026](../specs/026-durable-replication/spec.md), and the requirements `R-SPI-*` of those specs that concern applying, as they hold now.
 These specs keep requirements of other capabilities and stay as they are; where a later spec restated a requirement, this file holds the latest text.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-APL-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -20,7 +20,7 @@ Personas: the [on-call SRE](../personas.md#on-call-sre), who runs a resync from 
 
 ## Scope
 
-In scope: the extension's apply endpoint and its answers, the apply of each item type, the decryption and check of items before the apply, the guard that keeps an apply from being captured again, the administrator's resync endpoint and the resync batch, the proxy's acceptance of a resync batch, and the proxy's resync of parked keys with the extension's endpoint for it.
+In scope: the extension's apply endpoint and its answers, the apply of each item type, the decryption and check of items before the apply, the guard that keeps an apply from being captured again, the administrator's resync endpoint and the resync batch, the proxy's acceptance of a resync batch, and the proxy's resync of parked keys with the extension's endpoint for it; the answer to a model exception, the administrator's calls on the outbox, and the resync into the outbox.
 
 Out of scope:
 
@@ -42,6 +42,9 @@ Out of scope:
 - **R-APL-28** WHEN the SPI rejects a user item because its username or email belongs to another user, THE SPI SHALL name both user IDs in the reason, and not the username or email.
   Why: the reason reaches the proxy's status JSON and logs, which name user IDs for a resync but no personal data (`TM-13`).
 - **R-APL-8** WHEN the same batch is applied twice, THE SPI SHALL end in the same state as after one application (`C-6`).
+- **R-APL-32** WHEN applying an item throws a `ModelException` other than a `ModelDuplicateException`, THE apply SHALL answer `409` with the reason, instead of `422`, and roll back the batch.
+  Why: a model exception may be a race that one more attempt fixes; the proxy already retries every status but `204` and `422`, and the outbox relay retries it until its own limit.
+  Rejected: `422` for every model exception, which dead-letters a race; `409` for a duplicate as well, which is permanent.
 
 ### Encrypted items
 
@@ -187,6 +190,11 @@ Out of scope:
   An extension asked for more entries than its maximum answers `400` with the code `too_many` and its maximum, on the proxy's endpoint only, and the administrator's endpoint keeps its answer (`D-228`), so the proxy adapts its request size without knowing the extension's option, and administrators' scripts see no change.
   Rejected: the same answer on both endpoints, which changes the administrator's.
 - **R-RSY-9** IF a resync that the proxy asks for fails, for example because the cluster is not ready, THEN THE proxy SHALL retry it as a delivery, counting the time only while the cluster is ready (`R-DLV-5`), and once the maximum retry time has passed, log the request's resync body (`R-SPI-31`) and remove its keys.
+- **R-RSY-11** WHEN the proxy asks the extension to resync keys with the flag `outbox`, THE extension SHALL write outbox entries for them instead of sending their state, on Keycloak 26.7 and later, and SHALL answer as for today's resync on 26.6.
+
+### The administrator's calls on the outbox
+
+- **R-APL-33** THE extension SHALL offer an administrator, with the token and the role of the resync endpoint, three calls under `/admin/realms/<realm>/switchyard/outbox` on the cluster's own entries, which any node answers: `GET` lists the entries by status, pending or dead letter, with the entity, the reason, the attempts and the age, never the payload; `POST requeue` with entry IDs, or `all` for the dead letters, makes them pending again with the time restarted; `DELETE` with entry IDs, or `all` for the dead letters, removes them; THE extension SHALL offer no call that creates an entry.
 
 ## Decisions
 
@@ -238,6 +246,9 @@ Those that do are under their requirement.
 | `R-RSY-4` … `R-RSY-6` | `ResyncIT`, `ResyncTest`, `CompletenessIT` step 6 |
 | `R-RSY-7` … `R-RSY-9`, `R-RSY-3` for parked keys | `ParkedKeyResyncTest` (grouping, order, `too_many`, retry, give-up, pause on a new spill), `ResyncIT` (the extension's endpoint and its secret) |
 | `R-RSY-10` | `ResyncIT` (a resync against a proxy that does not answer returns within the dispatch timeout, and a live write of the same user then succeeds) |
+| `R-APL-32` | `ApplyResourceTest` |
+| `R-APL-33` | `OutboxResourceTest`, `OutboxIT` step 3 |
+| `R-RSY-11` | `ResyncResourceTest`, `DelivererTest` |
 
 ## History
 
@@ -251,3 +262,4 @@ Those that do are under their requirement.
 - [009](../specs/009-hardening/spec.md) added the single-use keys of the other format (`R-APL-29`).
 - [018](../specs/018-queue-spill/spec.md) added the resync of parked keys (`R-RSY-7` to `R-RSY-9`) and restated `R-RSY-3`, with `D-227` and `D-228`.
 - [023](../specs/023-review-findings/spec.md) added the cleared user fields, the replaced session notes and the resync's lock time (`R-APL-30`, `R-APL-31`, `R-RSY-10`), with `D-265`, `D-266`, `D-268` and `D-269`.
+- [026](../specs/026-durable-replication/spec.md) answered a model exception with `409` and added the administrator's calls on the outbox and the resync into it (`R-APL-32`, `R-APL-33`, `R-RSY-11`).

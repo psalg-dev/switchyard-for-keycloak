@@ -116,9 +116,13 @@ The theme sets the logo of the account console to the colour and the name of the
 | `--truststore-paths` | `ca.pem` | The extension calls the proxy's management port over TLS, so Keycloak has to trust the authority that signed the proxy's certificate. |
 | `--spi-events-listener--switchyard--cluster` | `BLUE` or `GREEN` | The name of the cluster; the proxy uses it to route batches to the other cluster. |
 | `--spi-events-listener--switchyard--proxy-url` | `https://proxy:9000` | The base URL of the proxy's management interface, which the extension calls. The host has to be in the proxy's certificate. |
+| `--spi-events-listener--switchyard--peer-url` | `https://kc-green:8443` on `BLUE`, `https://kc-blue:8443` on `GREEN` | The other cluster's base URL, which each cluster uses to check that it reaches the other and, once you choose the direct route, to send changes to it. The example's certificates name `kc-blue` and `kc-green`, and the shared authority in `--truststore-paths` lets each cluster trust the other's certificate. In your own deployment, use an endpoint of the other cluster that reaches its ready nodes, over TLS, with a certificate the cluster trusts. |
 | `--spi-events-listener--switchyard--secret` | the generated secret | The same as the proxy's `SWITCHYARD_SECRET` and on both clusters, because the calls between the components carry it as a bearer token. |
 | `--spi-events-listener--switchyard--encryption-key` | the generated key | The same on both clusters, and unknown to the proxy, which only carries the encrypted bodies. |
 | `--db`, `--health-enabled`, `--metrics-enabled` | `postgres`, `true`, `true` | Build options, set in the Dockerfile. |
+
+The peer URL makes the direct route available but does not choose it: the proxy route stays in use until you choose `direct`, for example with `bin/route.sh direct` or a `POST` of `{"route":"direct"}` to `/q/switchyard/route`, and `bin/route.sh proxy` returns to it.
+The services do not wait for their peer: `BLUE` starts before `GREEN`, so its peer check fails, and the proxy refuses the direct route with `ROUTE_NOT_READY`, until `GREEN` runs and each node has reported again.
 
 The [reference](../../docs/reference.md) lists every option of the extension and the proxy.
 
@@ -255,9 +259,13 @@ A request the proxy refuses answers `409` with the reason, for example when `GRE
 ### Smoke test
 
 [`../smoke-test.sh`](../smoke-test.sh) runs the walkthrough's switch automatically, with `curl` and `sed` only: it logs in as the test user through the proxy over TLS with the authorization code flow, reads the account as the account console does, refreshes the token, switches to `GREEN` with a short drain, refreshes the token and reads the account on `GREEN`, switches back, and refreshes once more.
-It stops with a message that names the failed step and a non-zero exit code, and it leaves the proxy in mode `BLUE`.
+It then waits until the nodes of both clusters report that they reach the other cluster over TLS, chooses the direct route, waits until the nodes of both clusters report it, and returns to the proxy route in the same way.
+Each wait lasts 180 seconds at most (`ROUTE_TIMEOUT`).
+If the direct request fails in a way that may have left the direct route in place, the script requests the proxy route once before it stops.
+It stops with a message that names the failed step and a non-zero exit code, and it leaves the proxy in mode `BLUE` and the route `proxy`.
+It refuses to start while the route is `direct`, so it does not replace your choice.
 
-It needs what steps 1 to 4 of the walkthrough create: Switchyard awake, and `BLUE` and `GREEN` running and ready, with `GREEN` on a clone of `BLUE`.
+It needs what steps 1 to 4 of the walkthrough create: Switchyard awake, and `BLUE` and `GREEN` running and ready, with `GREEN` on a clone of `BLUE`, and the route `proxy`.
 It reads the settings from `.generated/sandbox.env`, or from `SANDBOX_ENV_FILE`, or from the environment: `PUBLIC_URL`, `MANAGEMENT_URL`, `SWITCHYARD_SECRET`, `CLIENT_ID`, `CLIENT_SECRET`, `TEST_USERNAME`, `TEST_PASSWORD`, and optionally `SANDBOX_CACERT`.
 
 ```shell

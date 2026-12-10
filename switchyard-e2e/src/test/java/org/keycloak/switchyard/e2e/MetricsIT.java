@@ -136,6 +136,65 @@ class MetricsIT {
         assertTrue(known.contains("process_uptime_seconds"), "the process uptime");
     }
 
+    /**
+     * Each outbox and direct-send selector of the dashboard and the rules matches a series of a real scrape of a node of each cluster, apart from the
+     * {@code cluster} label, which the scrape configuration adds (R-MET-28, R-MET-30 to R-MET-32); the dashboard has a stat panel for each cluster and status.
+     */
+    @Test
+    void outboxSelectorsMatchScrapedSeries() throws IOException {
+        Map<String, List<String>> scrapes = new TreeMap<>();
+        scrapes.put("BLUE", outboxLines(scrape(blue.managementUrl() + "/metrics")));
+        scrapes.put("GREEN", outboxLines(scrape(environment.greenNode().managementUrl() + "/metrics")));
+        List<String> queries = new ArrayList<>(dashboardQueries(MAPPER.readTree(Files.readString(DASHBOARD))));
+        queries.addAll(ruleExpressions(Files.readAllLines(RULES)));
+        Pattern selector = Pattern.compile("(switchyard_(?:outbox|direct_send)_\\w+)(?:\\{([^}]*)})?");
+        Pattern matcher = Pattern.compile("(\\w+)=\"([^\"]*)\"");
+        Set<String> used = new TreeSet<>();
+        List<String> problems = new ArrayList<>();
+        for (String query : queries) {
+            Matcher found = selector.matcher(query);
+            while (found.find()) {
+                used.add(found.group(1));
+                List<String> labels = new ArrayList<>();
+                if (found.group(2) != null) {
+                    Matcher label = matcher.matcher(found.group(2));
+                    while (label.find()) {
+                        if (!label.group(1).equals("cluster")) {
+                            labels.add(label.group());
+                        }
+                    }
+                }
+                scrapes.forEach((cluster, lines) -> {
+                    boolean matches = lines.stream().anyMatch(line -> {
+                        int brace = line.indexOf('{');
+                        int space = line.indexOf(' ');
+                        String name = line.substring(0, brace > 0 && brace < space ? brace : space);
+                        return name.equals(found.group(1)) && labels.stream().allMatch(line::contains);
+                    });
+                    if (!matches) {
+                        problems.add("no series in the scrape of a " + cluster + " node matches " + found.group() + " in " + query.strip());
+                    }
+                });
+            }
+        }
+        assertTrue(problems.isEmpty(), String.join("\n", problems));
+        assertEquals(Set.of("switchyard_outbox_entries", "switchyard_outbox_oldest_age_seconds", "switchyard_outbox_oldest_pending_age_seconds",
+                "switchyard_outbox_written_total", "switchyard_outbox_sent_total", "switchyard_outbox_dead_lettered_total",
+                "switchyard_outbox_removed_total", "switchyard_direct_send_attempts_total"), used, "the outbox and direct-send names that the queries use");
+
+        List<String> dashboard = dashboardQueries(MAPPER.readTree(Files.readString(DASHBOARD)));
+        for (String cluster : List.of("BLUE", "GREEN")) {
+            for (String status : List.of("pending", "dead_letter")) {
+                assertTrue(dashboard.stream().anyMatch(query -> query.contains("switchyard_outbox_entries{cluster=\"" + cluster + "\"")
+                        && query.contains("status=\"" + status + "\"")), "a panel of " + cluster + "'s " + status + " entries");
+            }
+        }
+    }
+
+    private static List<String> outboxLines(String scrape) {
+        return scrape.lines().filter(line -> line.startsWith("switchyard_outbox_") || line.startsWith("switchyard_direct_send_")).toList();
+    }
+
     /** The replication lag carries the trace of a delivery as its exemplar, which OpenMetrics, the format of a scrape without an Accept header, shows (D-230). */
     @Test
     void replicationLagHasTheExemplarOfADelivery() {

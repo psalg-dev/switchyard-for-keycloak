@@ -126,6 +126,11 @@ public final class Advice {
                 if (servedInput.stats().pending() + servedInput.stats().inFlight() > 0) {
                     waits.add(new Blocker(StatusCode.PENDING_BATCHES, served));
                 }
+                for (ClusterName cluster : ClusterName.values()) {
+                    if (clusters.get(cluster).observed().outboxNotEmpty()) {
+                        waits.add(new Blocker(StatusCode.OUTBOX_NOT_EMPTY, cluster));
+                    }
+                }
             }
             steps.add(new Step(StatusCode.FINISH_SWITCH, served, closing ? null : cutover(finish, "0s"), List.copyOf(waits), null));
             steps.add(new Step(StatusCode.RETURN, origin, cutover(Mode.valueOf(origin.name()), null),
@@ -229,6 +234,7 @@ public final class Advice {
                 case BACKLOG, PENDING_BATCHES -> queued > 0 ? queued + (queued == 1 ? " batch is" : " batches are") + " queued for " + name
                         : "batches are queued for " + name;
                 case BACKLOG_SPILLED -> "the queue or the parked keys of " + name + " are spilled to disk";
+                case OUTBOX_NOT_EMPTY -> "the outbox of " + name + " has entries";
                 case NODE_NOT_RECORDING -> "not all nodes of " + name + " record";
                 case SPLIT_VIEW -> "the cache cluster of " + name + " is split";
                 case FAILED_BATCHES -> "batches for " + name + " failed";

@@ -1,0 +1,272 @@
+# Fixtures for the outbox and direct-send queries of the example dashboard and the outbox alerts of the example rules (R-MET-28, R-MET-30 to R-MET-32).
+# dev/promtool.sh runs them with the Prometheus image of the end-to-end environment.
+rule_files:
+  - ../../examples/metrics/prometheus/switchyard-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Two nodes of a cluster that differ: the maximum, not the sum, and only the cluster-wide gauges count.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-1", scope="cluster", status="pending"}'
+        values: "3x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-2", scope="cluster", status="pending"}'
+        values: "5x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-1", scope="cluster", status="dead_letter"}'
+        values: "0x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-2", scope="cluster", status="dead_letter"}'
+        values: "0x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="pending"}'
+        values: "0x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="dead_letter"}'
+        values: "2x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-2", scope="cluster", status="dead_letter"}'
+        values: "2x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-3", scope="node", status="pending"}'
+        values: "100x10"
+    promql_expr_test:
+      - expr: max by (cluster)(switchyard_outbox_entries{scope="cluster",status="pending"})
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 5
+          - labels: '{cluster="GREEN"}'
+            value: 0
+      - expr: max by (cluster)(switchyard_outbox_entries{scope="cluster",status="dead_letter"})
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 0
+          - labels: '{cluster="GREEN"}'
+            value: 2
+
+  # The stat panels' expressions of each cluster: the maximum of two nodes that differ, and no sample, not zero, for a cluster without a gauge.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-1", scope="cluster", status="pending"}'
+        values: "3x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-2", scope="cluster", status="pending"}'
+        values: "5x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-1", scope="cluster", status="dead_letter"}'
+        values: "1x10"
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-2", scope="cluster", status="dead_letter"}'
+        values: "0x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="pending"}'
+        values: "2x3 _x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="dead_letter"}'
+        values: "0x3 _x10"
+    promql_expr_test:
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="BLUE",scope="cluster",status="pending"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 5
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="BLUE",scope="cluster",status="dead_letter"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 1
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="GREEN",scope="cluster",status="pending"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{cluster="GREEN"}'
+            value: 2
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="GREEN",scope="cluster",status="dead_letter"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{cluster="GREEN"}'
+            value: 0
+      # GREEN stops reporting: its panels get no sample while BLUE's keep theirs
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="GREEN",scope="cluster",status="pending"})
+        eval_time: 10m
+        exp_samples: []
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="GREEN",scope="cluster",status="dead_letter"})
+        eval_time: 10m
+        exp_samples: []
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="BLUE",scope="cluster",status="pending"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 5
+      - expr: max by (cluster)(switchyard_outbox_entries{cluster="BLUE",scope="cluster",status="dead_letter"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 1
+
+  # Absent data stays absent: a cluster whose nodes stop reporting has no value, not zero.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_outbox_entries{cluster="BLUE", instance="blue-1", scope="cluster", status="pending"}'
+        values: "4x20"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="pending"}'
+        values: "1x3 _x17"
+      - series: 'switchyard_outbox_written_total{cluster="GREEN", instance="green-1"}'
+        values: "0+60x3 _x17"
+    promql_expr_test:
+      - expr: max by (cluster)(switchyard_outbox_entries{scope="cluster",status="pending"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 4
+          - labels: '{cluster="GREEN"}'
+            value: 1
+      - expr: max by (cluster)(switchyard_outbox_entries{scope="cluster",status="pending"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 4
+      - expr: sum by (cluster)(rate(switchyard_outbox_written_total[5m]))
+        eval_time: 12m
+        exp_samples: []
+
+  # Counter rates sum across the nodes of a cluster and keep the origin and the outcome of a direct send.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_outbox_written_total{cluster="BLUE", instance="blue-1"}'
+        values: "0+60x10"
+      - series: 'switchyard_outbox_written_total{cluster="BLUE", instance="blue-2"}'
+        values: "0+120x10"
+      - series: 'switchyard_outbox_written_total{cluster="GREEN", instance="green-1"}'
+        values: "7x10"
+      - series: 'switchyard_outbox_sent_total{cluster="BLUE", instance="blue-1"}'
+        values: "0+30x10"
+      - series: 'switchyard_outbox_sent_total{cluster="BLUE", instance="blue-2"}'
+        values: "0+30x10"
+      - series: 'switchyard_outbox_dead_lettered_total{cluster="BLUE", instance="blue-1"}'
+        values: "0+6x10"
+      - series: 'switchyard_outbox_removed_total{cluster="BLUE", instance="blue-2"}'
+        values: "0+12x10"
+      - series: 'switchyard_direct_send_attempts_total{cluster="BLUE", instance="blue-1", origin="live", outcome="acknowledged"}'
+        values: "0+60x10"
+      - series: 'switchyard_direct_send_attempts_total{cluster="BLUE", instance="blue-2", origin="live", outcome="acknowledged"}'
+        values: "0+120x10"
+      - series: 'switchyard_direct_send_attempts_total{cluster="BLUE", instance="blue-1", origin="live", outcome="timeout"}'
+        values: "0+6x10"
+      - series: 'switchyard_direct_send_attempts_total{cluster="BLUE", instance="blue-1", origin="outbox_relay", outcome="acknowledged"}'
+        values: "0+12x10"
+      - series: 'switchyard_direct_send_attempts_total{cluster="GREEN", instance="green-1", origin="live", outcome="acknowledged"}'
+        values: "0x10"
+    promql_expr_test:
+      - expr: sum by (cluster)(rate(switchyard_outbox_written_total[5m]))
+        eval_time: 8m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 3
+          - labels: '{cluster="GREEN"}'
+            value: 0
+      - expr: sum by (cluster)(rate(switchyard_outbox_sent_total[5m]))
+        eval_time: 8m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 1
+      - expr: sum by (cluster)(rate(switchyard_outbox_dead_lettered_total[5m]))
+        eval_time: 8m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 0.1
+      - expr: sum by (cluster)(rate(switchyard_outbox_removed_total[5m]))
+        eval_time: 8m
+        exp_samples:
+          - labels: '{cluster="BLUE"}'
+            value: 0.2
+      - expr: sum by (cluster, origin, outcome)(rate(switchyard_direct_send_attempts_total[5m]))
+        eval_time: 8m
+        exp_samples:
+          - labels: '{cluster="BLUE", origin="live", outcome="acknowledged"}'
+            value: 3
+          - labels: '{cluster="BLUE", origin="live", outcome="timeout"}'
+            value: 0.1
+          - labels: '{cluster="BLUE", origin="outbox_relay", outcome="acknowledged"}'
+            value: 0.2
+          - labels: '{cluster="GREEN", origin="live", outcome="acknowledged"}'
+            value: 0
+
+  # The warning needs the oldest pending entry above 60 seconds for 5 minutes on any node; a dead letter's age is no pending age.
+  - interval: 1m
+    input_series:
+      # BLUE: one node's oldest pending entry is 90 seconds old from the start and the other's is new
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="BLUE", instance="blue-1", scope="cluster"}'
+        values: "0x20"
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="BLUE", instance="blue-2", scope="cluster"}'
+        values: "90x20"
+      # GREEN: only a dead letter is old, so only the dead-letter alert applies
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="GREEN", instance="green-1", scope="cluster"}'
+        values: "0x20"
+      - series: 'switchyard_outbox_oldest_age_seconds{cluster="GREEN", instance="green-1", scope="cluster"}'
+        values: "3600x20"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="dead_letter"}'
+        values: "0x5 1x15"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-2", scope="cluster", status="dead_letter"}'
+        values: "0x5 1x15"
+      # a pending age of exactly 60 seconds does not exceed the threshold
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="EDGE", instance="edge-1", scope="cluster"}'
+        values: "60x20"
+      # two nodes at 40 seconds are not a cluster at 80 seconds: the rule takes the maximum, not the sum
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="HALF", instance="half-1", scope="cluster"}'
+        values: "40x20"
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="HALF", instance="half-2", scope="cluster"}'
+        values: "40x20"
+      # a gauge that is not cluster-wide is ignored
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="NODE", instance="node-1", scope="node"}'
+        values: "900x20"
+    alert_rule_test:
+      - alertname: SwitchyardOutboxPendingTooOld
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: SwitchyardOutboxPendingTooOld
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: BLUE
+            exp_annotations:
+              summary: "A change of BLUE has waited more than a minute in its outbox"
+              description: "The oldest pending outbox entry of BLUE is 1m 30s old. Check that the destination, the proxy or the other cluster, is ready, and the nodes' log for failed sends."
+      - alertname: SwitchyardOutboxDeadLetter
+        eval_time: 5m
+        exp_alerts: []
+      # the dead-letter alert has no delay
+      - alertname: SwitchyardOutboxDeadLetter
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: GREEN
+            exp_annotations:
+              summary: "The outbox of GREEN holds a dead letter"
+              description: "Changes of GREEN could not be sent to the other cluster, which differs until you requeue or remove them. List them under /admin/realms/<realm>/switchyard/outbox, check the Keycloak log for the reason, then requeue or resync."
+
+  # An alert resolves when its series goes missing, and a missing series does not become a zero.
+  - interval: 1m
+    input_series:
+      - series: 'switchyard_outbox_oldest_pending_age_seconds{cluster="BLUE", instance="blue-1", scope="cluster"}'
+        values: "120x7 _x10"
+      - series: 'switchyard_outbox_entries{cluster="GREEN", instance="green-1", scope="cluster", status="dead_letter"}'
+        values: "1x3 _x14"
+    alert_rule_test:
+      - alertname: SwitchyardOutboxPendingTooOld
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: BLUE
+            exp_annotations:
+              summary: "A change of BLUE has waited more than a minute in its outbox"
+              description: "The oldest pending outbox entry of BLUE is 2m 0s old. Check that the destination, the proxy or the other cluster, is ready, and the nodes' log for failed sends."
+      - alertname: SwitchyardOutboxPendingTooOld
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SwitchyardOutboxDeadLetter
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              cluster: GREEN
+            exp_annotations:
+              summary: "The outbox of GREEN holds a dead letter"
+              description: "Changes of GREEN could not be sent to the other cluster, which differs until you requeue or remove them. List them under /admin/realms/<realm>/switchyard/outbox, check the Keycloak log for the reason, then requeue or resync."
+      - alertname: SwitchyardOutboxDeadLetter
+        eval_time: 15m
+        exp_alerts: []

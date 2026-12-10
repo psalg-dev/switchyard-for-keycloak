@@ -18,6 +18,7 @@ import org.keycloak.switchyard.common.CaptureRecord;
 import org.keycloak.switchyard.common.CaptureReport;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
+import org.keycloak.switchyard.common.OutboxSummary;
 import org.keycloak.switchyard.proxy.common.Blocker;
 import org.keycloak.switchyard.proxy.common.CacheClusterSummary;
 import org.keycloak.switchyard.proxy.common.Mode;
@@ -312,6 +313,34 @@ class AdviceTest {
         assertEquals(List.of(new Blocker(StatusCode.SPLIT_VIEW, ClusterName.BLUE)), blueSplit.blockedBy());
         assertEquals(List.of(), CutoverCheck.refusals(Mode.BLUE, Mode.GREEN, c -> true, c -> healthy().observed(),
                 c -> List.of(nodes(true, 2, List.of(), true))));
+    }
+
+    private static ObservedCapture withOutbox(OutboxSummary outbox) {
+        var report = new CaptureReport(ClusterName.BLUE, new CaptureRecord(CaptureState.RECORDING, 1L), true, 5L, REFRESH, outbox);
+        return new ObservedCapture(report, true, null);
+    }
+
+    // R-PRX-112
+    @Test
+    void aCutoverAndTheClosingStepWaitForEmptyOutboxesOfBothClusters() {
+        var dead = withOutbox(new OutboxSummary(0, 1, 1L));
+        assertEquals(List.of(new Blocker(StatusCode.OUTBOX_NOT_EMPTY, ClusterName.GREEN)),
+                CutoverCheck.refusals(Mode.BLUE, Mode.GREEN, c -> true, c -> c == ClusterName.GREEN ? dead : healthy().observed(), c -> List.of()));
+        assertEquals(List.of(new Blocker(StatusCode.OUTBOX_NOT_EMPTY, ClusterName.BLUE)),
+                CutoverCheck.refusals(Mode.GREEN, Mode.BLUE, c -> true, c -> c == ClusterName.BLUE ? withOutbox(new OutboxSummary(2, 0, 1L)) : healthy().observed(), c -> List.of()));
+        assertEquals(List.of(), CutoverCheck.refusals(Mode.BLUE, Mode.GREEN, c -> true, c -> withOutbox(OutboxSummary.EMPTY), c -> List.of()));
+        assertEquals(List.of(), CutoverCheck.refusals(Mode.BLUE, Mode.GREEN, c -> true, c -> healthy().observed(), c -> List.of()), "no outbox reported blocks nothing");
+        var unreachable = new ObservedCapture(dead.report(), false, "down");
+        assertEquals(List.of(new Blocker(StatusCode.CLUSTER_NOT_READY, ClusterName.GREEN), new Blocker(StatusCode.OUTBOX_NOT_EMPTY, ClusterName.GREEN)),
+                CutoverCheck.refusals(Mode.BLUE, Mode.GREEN, c -> c != ClusterName.GREEN, c -> c == ClusterName.GREEN ? unreachable : healthy().observed(), c -> List.of()).stream()
+                        .filter(b -> b.code() != StatusCode.CLUSTER_NOT_RECORDING).toList());
+
+        var base = state(Mode.DRAINING_TO_GREEN, CaptureState.RECORDING, NOW.minus(Duration.ofHours(1)));
+        var closing = new StateStore.State(base.mode(), base.capture(), base.changedAt(), base.changedBy(), base.captureChangedAt(), NOW.minusSeconds(1), base.timeline());
+        var blue = new Advice.ClusterInput(true, dead, healthy().stats(), 0);
+        var waiting = step(advice(closing, blue, healthy()), StatusCode.FINISH_SWITCH);
+        assertEquals(List.of(new Blocker(StatusCode.OUTBOX_NOT_EMPTY, ClusterName.BLUE)), waiting.blockedBy());
+        assertTrue(Advice.sentence(waiting, c -> 0, NOW).contains("Not yet: the outbox of BLUE has entries."));
     }
 
     @Test

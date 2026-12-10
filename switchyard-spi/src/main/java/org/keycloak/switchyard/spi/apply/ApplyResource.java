@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException;
 import io.opentelemetry.api.trace.Span;
@@ -35,9 +36,12 @@ import org.keycloak.Config;
 import org.keycloak.common.Version;
 import org.keycloak.common.util.Time;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.ModelDuplicateException;
 import org.keycloak.models.ModelException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.services.resource.RealmResourceProvider;
+import org.keycloak.switchyard.common.CaptureReport;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.LogValues;
 import org.keycloak.switchyard.common.SessionLogout;
@@ -106,6 +110,7 @@ final class ApplyResource implements RealmResourceProvider {
             metrics().applied(response.getStatus());
             Tracing.outcome(span, switch (response.getStatus()) {
                 case 204 -> "applied";
+                case 409 -> "retry";
                 case 422 -> "not_applicable";
                 case 503 -> "too_late";
                 default -> "invalid";
@@ -139,7 +144,7 @@ final class ApplyResource implements RealmResourceProvider {
         if (!authorized("capture", authorization) || dispatcher.isEmpty()) {
             return Response.status(Response.Status.UNAUTHORIZED).build();
         }
-        return versioned(json(200, dispatcher.get().capture().report()));
+        return captureReport(dispatcher.get().capture().report());
     }
 
     /** The body names the state to store, for example {@code {"state":"RECORDING"}}. */
@@ -155,12 +160,28 @@ final class ApplyResource implements RealmResourceProvider {
             return Response.status(Response.Status.UNAUTHORIZED).build();
         }
         CaptureState state;
+        CaptureRoute route = null;
         try {
-            state = CaptureState.valueOf(MAPPER.readTree(body).path("state").asText());
+            JsonNode tree = MAPPER.readTree(body);
+            state = CaptureState.valueOf(tree.path("state").asText());
+            if (tree.hasNonNull("route")) {
+                route = CaptureRoute.fromWireValue(tree.get("route").asText());
+            }
         } catch (IOException | RuntimeException e) {
-            return error(400, "invalid_request", null, "the body must name the state, SLEEPING or RECORDING");
+            return error(400, "invalid_request", null, "the body must name the state, SLEEPING or RECORDING, and optionally the route, proxy or direct");
         }
-        return versioned(json(200, dispatcher.get().capture().store(session, state)));
+        return captureReport(dispatcher.get().capture().store(session, state, route));
+    }
+
+    private Response captureReport(CaptureReport report) {
+        CaptureReport current;
+        try {
+            current = dispatcher.orElseThrow().capture().report(session, report);
+        } catch (RuntimeException e) {
+            LOG.warnf("Cannot read the outbox counts for the capture report: %s", e.toString());
+            return versioned(error(503, "outbox_unavailable", null, "cannot read the current outbox counts"));
+        }
+        return versioned(json(200, current));
     }
 
     @GET
@@ -232,7 +253,7 @@ final class ApplyResource implements RealmResourceProvider {
                 try {
                     applier.apply(items.get(i));
                 } catch (NotApplicableException | ModelException e) {
-                    throw new Rejected(i, e.getMessage());
+                    throw new Rejected(i, e);
                 }
             }
         };
@@ -249,9 +270,10 @@ final class ApplyResource implements RealmResourceProvider {
         } catch (TooLate e) {
             return tooLate(batch, realm, applyBy);
         } catch (Rejected e) {
-            LOG.warnf("Rejected batch %s from %s for realm %s at item %d: %s", batch.batchId(), batch.sourceCluster(), realm.getName(), e.item,
-                    e.getMessage());
-            return error(422, "not_applicable", e.item, e.getMessage());
+            Refusal refusal = Refusal.of(e.cause);
+            LOG.warnf("%s batch %s from %s for realm %s at item %d: %s", refusal.status() == 409 ? "Refused, for a retry," : "Rejected",
+                    batch.batchId(), batch.sourceCluster(), realm.getName(), e.item, e.cause.getMessage());
+            return error(refusal.status(), refusal.error(), e.item, e.cause.getMessage());
         }
         if (!ran[0]) {
             return error(422, "not_applicable", null, "the realm " + realm.getName() + " no longer exists");
@@ -300,10 +322,26 @@ final class ApplyResource implements RealmResourceProvider {
     /** An item that cannot apply; it rolls the attempt back. */
     private static final class Rejected extends RuntimeException {
         final int item;
+        final RuntimeException cause;
 
-        Rejected(int item, String reason) {
-            super(reason, null, false, false);
+        Rejected(int item, RuntimeException cause) {
+            super(cause.getMessage(), null, false, false);
             this.item = item;
+            this.cause = cause;
+        }
+    }
+
+    /**
+     * The answer to an item that cannot apply: {@code 409} for a model exception other than a duplicate, which may be a race that one more
+     * attempt fixes, and {@code 422} for the rest, which do not change with a retry (R-APL-32).
+     */
+    record Refusal(int status, String error) {
+
+        static Refusal of(RuntimeException cause) {
+            if (cause instanceof ModelException && !(cause instanceof ModelDuplicateException)) {
+                return new Refusal(409, "apply_retry");
+            }
+            return new Refusal(422, "not_applicable");
         }
     }
 

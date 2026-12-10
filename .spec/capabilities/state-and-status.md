@@ -3,7 +3,7 @@
 Status: living; a capability file of the living specs (`D-278`).
 
 This is the current contract of what the proxy keeps about itself and what it tells operators: its state file, its start, readiness and shutdown, the status JSON and the status page, the verdicts, the advice, the codes of states, advice and refusals, the versions it reports and the timeline of changes.
-It collects the requirements `R-STA-*` and the `R-PRX-*` of the proxy's state and lifecycle of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [023](../specs/023-review-findings/spec.md) and [024](../specs/024-security-review/spec.md), as they hold now, with the latest restatement of each.
+It collects the requirements `R-STA-*` and the `R-PRX-*` of the proxy's state and lifecycle of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [023](../specs/023-review-findings/spec.md), [024](../specs/024-security-review/spec.md) and [026](../specs/026-durable-replication/spec.md), as they hold now, with the latest restatement of each.
 These specs keep requirements of other capabilities and stay as they are; where a later spec restated a requirement, this file holds the latest text.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-STA-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -19,7 +19,7 @@ Personas: the [administrator](../personas.md#administrator-new-to-switchyard), w
 
 ## Scope
 
-In scope: the state file and the state store, the initial mode, the start without a state file, the health endpoints and the graceful stop, the warnings at start and stop, the status JSON and its schema version, the bounded list of failed batches, the removal of the reports of gone nodes, the status page with its refresh, logo, verdicts, counters and advice, the option that puts the page behind the secret, the codes of states, advice and refusals, the versions of the proxy and the clusters with the refusal on a mismatch, and the timeline.
+In scope: the state file and the state store, the initial mode, the start without a state file, the health endpoints and the graceful stop, the warnings at start and stop, the status JSON and its schema version, the bounded list of failed batches, the removal of the reports of gone nodes, the status page with its refresh, logo, verdicts, counters and advice, the option that puts the page behind the secret, the codes of states, advice and refusals, the versions of the proxy and the clusters with the refusal on a mismatch, and the timeline; the outboxes, the routes, the peers and the direct sends in the status.
 
 Out of scope:
 
@@ -121,8 +121,9 @@ Out of scope:
   Why: the page is the first thing a newcomer to the Compose example or the sandbox opens, and the logo and link tell them what it belongs to and where to read more; the page is never cached, so a browser shows the current state, and the logo is cached, so the refresh of `R-STA-4` does not fetch it each time; the logo comes from the JAR, so the page needs nothing outside the management interface.
 - **R-STA-27** THE proxy's status page, and the minimal page that `R-STA-12` shows, SHALL name the Switchyard symbol as the tab's icon, and THE proxy SHALL serve it from its own JAR at `/favicon.svg` with the cache time of the logo (`R-STA-5`).
   Why: an operator with the status page next to Keycloak's consoles and Grafana finds the tab by its icon; the icon is the symbol cropped to its edges, as the square mark's margin makes it look too small in a tab, and it comes from the JAR, so the page still needs nothing outside the management interface.
-- **R-STA-8** THE proxy's status page SHALL show a verdict for each cluster and the worst of them for the whole page: `Problem` when a cluster is not ready while the desired capture state is `RECORDING`, the mode drains or routes to it, when it has batches it could not apply, or when its extension's Switchyard version differs from the proxy's (`R-STA-9`); `Attention` when its reported capture state differs from the desired one, when a node does not report the desired capture state (`R-CAP-16`), when a cache cluster's view is split (`R-CAP-17`), or when batches are pending; `OK` otherwise, with a reason for the first condition but no cause, ID or version; THE status JSON SHALL show the same verdict per cluster, as `OK`, `ATTENTION` or `PROBLEM`, with the state code of each condition behind it (`R-STA-15`).
-  (The 008 text named the conditions without the version, the nodes and the split view, which 008 and 009 added in their own requirements.)
+- **R-STA-8** THE proxy's status page SHALL show a verdict for each cluster and the worst of them for the whole page: `Problem` when a cluster is not ready while the desired capture state is `RECORDING`, the mode drains or routes to it, when it has batches it could not apply, when its extension's Switchyard version differs from the proxy's (`R-STA-9`), or when its capture report shows dead letters (`R-SPI-83`); `Attention` when its reported capture state differs from the desired one, when a node does not report the desired capture state (`R-CAP-16`), when a cache cluster's view is split (`R-CAP-17`), or when batches or outbox entries are pending; `OK` otherwise, with a reason for the first condition but no cause, ID or version; THE status JSON SHALL show the same verdict per cluster, as `OK`, `ATTENTION` or `PROBLEM`, with the state code of each condition behind it (`R-STA-15`).
+  THE page SHALL NOT disclose outbox entry details.
+  (As restated by 026, which added the dead letters and the pending outbox entries; the 008 text named the conditions without the version, the nodes and the split view, which 008 and 009 added in their own requirements.)
   Why: a newcomer to the sandbox or the Compose example sees at a glance whether things are fine, without reading the counters; the verdict points to the status JSON and the proxy's log for the details (`TM-17`).
 - **R-STA-11** THE status page SHALL show the advice for the current state, what the operator can do next and what blocks it, with the command for each step, such as "GREEN is ready and 0 batches are pending: you can switch", and the result of the last preflight check with its next steps; the page SHALL stay read-only, keep the self-refresh of `R-STA-4` with its link to turn it off, and run no preflight check itself.
   (The 009 text pointed to `R-STA-8` for the self-refresh, which `R-STA-4` defines.)
@@ -156,6 +157,30 @@ Out of scope:
   Why: the `START` entry tells a crash from a graceful stop without a new file.
   Rejected: a separate marker file; a new format version.
   Revisit: with the next change of the state file's format.
+
+### The outboxes, the routes and the direct sends
+
+- **R-STA-28** THE proxy's status SHALL show for each cluster the number of pending entries and dead letters and the age of the oldest, as the capture report gives them, the route the operator chose, and the route each node uses.
+- **R-STA-29** THE authenticated status JSON SHALL show for each node whether its peer URL is configured, alongside its peer reachability and route.
+  It SHALL distinguish an absent configuration from a configured but unreachable peer and from a node that has not yet checked its peer.
+- **R-STA-30** THE status page SHALL show the operator's chosen replication route and, for each cluster, the route its nodes use and whether they reach the other Keycloak cluster: yes, no, not configured or unknown.
+  IF nodes of a cluster differ, THEN THE page SHALL show the differing states instead of presenting one as true of every node.
+  IF a node is silent or expected nodes have not reported, THEN THE page SHALL indicate that the cluster's state is incomplete.
+  THE page SHALL NOT show node IDs or the peer URL (`R-STA-3`), and SHALL preserve the restricted view of `R-STA-12`.
+- **R-STA-31** THE status page SHALL show each cluster's pending outbox entries and dead letters separately from the proxy's pending batches.
+  IF the counts are unavailable, THEN THE page SHALL say so instead of showing zero; IF the cluster is known not to support an outbox, THEN THE page SHALL say so.
+- **R-STA-32** WHEN the status page is accessed without authentication and `switchyard.status.require-secret` is off, THE page SHALL show the route, peer reachability and outbox summaries of `R-STA-30` and `R-STA-31`, without node IDs, peer URLs, secrets or entry details.
+  WHEN that option is on, THE page without the secret SHALL continue to show only the minimal view of `R-STA-12`, without those summaries.
+- **R-STA-33** THE status page SHALL show the age of each cluster's oldest outbox entry, pending or dead letter, when the capture report supplies it, and SHALL distinguish an empty outbox from unavailable information.
+  The unauthenticated page SHALL show this age under the same conditions as the outbox counts of `R-STA-32`.
+- **R-STA-34** THE proxy SHALL accumulate the direct send counts reported by the nodes of each source cluster, by origin and outcome, without decreasing a total when a node stops reporting, leaves or restarts.
+  Repeated or reordered reports SHALL NOT count the same reported attempts twice.
+  THE first report the proxy observes from a node SHALL establish its baseline rather than adding attempts from before that report; the totals SHALL reset when the proxy restarts, not when Switchyard sleeps.
+  THE status JSON and the status page SHALL show these observed totals per cluster and SHALL indicate when node reports are incomplete; the unauthenticated page SHALL follow `R-STA-32`.
+  THE page SHALL explain that the totals are based on node reports, may miss attempts before a first report or after a last report, and reset when the proxy restarts.
+  Why at most 10,000 checkpoints (`D-308`): the proxy keeps at most 10,000 checkpoints per source cluster and proxy lifetime, removed node incarnations included, without eviction and readmission; at the limit it keeps tracking the known incarnations, omits new ones and marks the totals incomplete until it restarts, as unbounded retention costs unbounded memory, while evicting and readmitting a checkpoint can count a late report twice.
+  Rejected: unbounded retention, eviction with readmission, and persistence, which changes the reset at the proxy's restart.
+  Revisit: if deployments approach the bound, or proxy high availability changes who owns the totals.
 
 ## Decisions
 
@@ -193,6 +218,7 @@ Those that do are under their requirement.
 
 - **A-5** One proxy instance serves all traffic while Switchyard records, because the queue and the `seqId` counter live in that instance's memory (`D-60`); while Switchyard sleeps, several instances may run in the same mode (`D-130`).
   (The 001 text said one instance serves all traffic, before `D-130` allowed several while asleep.)
+- **A-84** The proxy and every extension run the same Switchyard version (`C-2`), so a changed status or body needs no handling of mixed versions.
 
 ## Verification
 
@@ -215,6 +241,10 @@ Those that do are under their requirement.
 | `R-STA-26` | `NodeReportsTest` (the removal on a report, and a summary that changes nothing) |
 | `R-STA-24` | `CutoverTest` (after clearing the timeline during a forced drain, the closing step still skips the pending batches, and the timeline shows the drain) |
 | `R-STA-21`, `R-STA-22` | `StateFileTest`, `FileStateStoreTest` (new kinds, `running`), `RulesReloadTest` (hash entry), `LifecycleTest` (start and stop entries only while recording or draining) |
+| `R-STA-8`, `R-STA-31` … `R-STA-33` | `StatusTest`, `StatusPageTest`, `StatusPageSecretTest` |
+| `R-STA-28` | `StatusResponseTest` |
+| `R-STA-29`, `R-STA-30` | `StatusResponseTest`, `StatusPageTest`, `RouteRoutesTest` |
+| `R-STA-34` | `NodeReportsTest` (including final counts and duplicate or mismatched departures), `StatusTest` |
 
 ## History
 
@@ -227,3 +257,5 @@ Those that do are under their requirement.
 - [023](../specs/023-review-findings/spec.md) added the freeze and the readiness at a start without a state file, the advice from the running counts and the forced drain kept across a clearing of the timeline (`R-PRX-100`, `R-PRX-102`, `R-STA-24`), with `D-270`, `D-272` and `D-275`.
 - [024](../specs/024-security-review/spec.md) added the bounded list of failed batches and the removal of the reports of gone nodes (`R-STA-25`, `R-STA-26`), and restated `R-PRX-52` for the shutdown's counts, with `D-282`, `D-283` and `D-288`.
 - A review during 025 corrected how long the first round of `R-PRX-100` takes: within the readiness timeout, not about one capture interval (user input).
+- [026](../specs/026-durable-replication/spec.md) added the outboxes, the routes, the peers and the direct sends to the status (`R-STA-28` to `R-STA-34`), with `D-308`, and restated `R-STA-8` for the outbox.
+- [029](../specs/029-node-departure/spec.md) kept the departing process's final direct-send counts under `R-STA-34`.

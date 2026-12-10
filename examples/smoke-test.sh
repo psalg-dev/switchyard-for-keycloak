@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Smoke test of a Switchyard deployment (R-CMP-4, D-161): a login through the proxy over TLS, a read of the account, a token refresh,
-# the switch to GREEN with a short drain, a refresh and a read of the account on GREEN, and the switch back.
+# the switch to GREEN with a short drain, a refresh and a read of the account on GREEN, and the switch back;
+# then it waits until both clusters report their peer reachable over TLS, chooses the direct route, and returns to the proxy route (R-SBX-29).
 # It needs only bash, curl and sed, so it also runs as a Kubernetes Job in registry.access.redhat.com/ubi9/ubi-minimal.
 #
 # Preconditions, which the caller creates (the Compose guide shows the steps):
 # - the proxy is in mode BLUE, Switchyard is awake (capture state RECORDING), and BLUE and GREEN are running and ready,
 #   GREEN on a clone of BLUE's database;
 # - the client has the standard flow enabled and the redirect URI REDIRECT_URI, and the user may log in with a password.
-# The script leaves the proxy in mode BLUE again.
+# - the route is proxy, and each cluster's peer-url leads to the other cluster.
+# The script leaves the proxy in mode BLUE and the route proxy again.
 #
 # Settings come from the environment: PUBLIC_URL, MANAGEMENT_URL, SWITCHYARD_SECRET, CLIENT_ID, CLIENT_SECRET,
 # TEST_USERNAME, TEST_PASSWORD, and optionally REALM (demo), REDIRECT_URI (https://app.example/callback),
-# SANDBOX_CACERT (a certificate authority file for curl's --cacert) and TIMEOUT (seconds to wait for a state, 300).
+# SANDBOX_CACERT (a certificate authority file for curl's --cacert) and TIMEOUT (seconds to wait for a state, 300)
+# and ROUTE_TIMEOUT (seconds to wait for the nodes' reports of the peer and of each route, 180; the nodes report by themselves every capture refresh interval).
 # When they are not all set, the script reads SANDBOX_ENV_FILE, else examples/compose/.generated/sandbox.env
 # relative to this script, which the Compose example's setup writes.
 set -euo pipefail
@@ -31,13 +34,30 @@ fi
 REALM="${REALM:-demo}"
 REDIRECT_URI="${REDIRECT_URI:-https://app.example/callback}"
 TIMEOUT="${TIMEOUT:-300}"
+ROUTE_TIMEOUT="${ROUTE_TIMEOUT:-180}"
+direct_requested=0
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "FAIL $1: $2" >&2
+  if [ "$direct_requested" = 1 ]; then
+    direct_requested=0
+    restore_proxy_route
+  fi
   exit 1
+}
+
+# the direct request may have been accepted although its answer was lost, so a failure after it returns to the proxy route, once
+restore_proxy_route() {
+  local code
+  code="$(manage -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{"route":"proxy"}' "$MANAGEMENT_URL/q/switchyard/route")" || code=failed
+  if [ "$code" = 200 ]; then
+    echo "restored the proxy route" >&2
+  else
+    echo "WARN: could not restore the proxy route (${code}); choose it with POST $MANAGEMENT_URL/q/switchyard/route and {\"route\":\"proxy\"}" >&2
+  fi
 }
 
 curl_args=(-sS --max-time 60)
@@ -57,6 +77,64 @@ status() {
 # json_string FIELD: the string value of the last FIELD in the JSON on standard input
 json_string() {
   sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p"
+}
+
+# cluster_nodes CLUSTER: the nodes of the cluster that have not gone silent, one per line, from the status on standard input;
+# it reads the nodes of that cluster only, so a field of the other cluster or of the chosen route does not match
+cluster_nodes() {
+  sed -n "s/.*\"$1\":{\"keycloakVersion\"//; T; s/,\"cacheClusters\":.*//; s/.*,\"nodes\":\\[//p" \
+    | sed 's/"silent":\(true\|false\)}/&\n/g' | grep -F '"silent":false}' || true
+}
+
+# nodes_report CLUSTER FIELDS STATUS: succeeds when the cluster has a live node and every live node's report contains FIELDS
+nodes_report() {
+  local nodes
+  nodes="$(printf '%s' "$3" | cluster_nodes "$1")"
+  [ -n "$nodes" ] || return 1
+  ! printf '%s\n' "$nodes" | grep -qvF -- "$2"
+}
+
+# wait_nodes WHAT FIELDS ROUTE: waits until both clusters' own live nodes report FIELDS and, with ROUTE, the status chooses it
+wait_nodes() {
+  local deadline=$((SECONDS + ROUTE_TIMEOUT)) current="" missing="" cluster
+  while true; do
+    current="$(status)" || current=""
+    missing=""
+    for cluster in BLUE GREEN; do
+      nodes_report "$cluster" "$2" "$current" || missing="$missing $cluster"
+    done
+    if [ -n "${3:-}" ] && [ "$(printf '%s' "$current" | sed -n 's/.*"mode":"[A-Z_]*","route":"\([a-z]*\)".*/\1/p')" != "$3" ]; then
+      missing="$missing (the chosen route)"
+    fi
+    [ -n "$missing" ] || return 0
+    [ "$SECONDS" -lt "$deadline" ] || fail "wait for $1" "no live report of $1 from${missing} after ${ROUTE_TIMEOUT}s: $current"
+    sleep 2
+  done
+}
+
+# choose_route ROUTE: requests the route once; a refusal with a 4xx code leaves the proxy route, any other failure may not
+choose_route() {
+  local route="$1" code
+  [ "$route" != direct ] || direct_requested=1
+  code="$(manage -o "$work/route.out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "{\"route\":\"$route\"}" "$MANAGEMENT_URL/q/switchyard/route")" \
+    || fail "route $route" "the request to $MANAGEMENT_URL failed"
+  [ "$code" = 200 ] && return 0
+  case "$code" in 4*) [ "$route" != direct ] || direct_requested=0 ;; esac
+  fail "route $route" "the proxy answered $code: $(cat "$work/route.out")"
+}
+
+# exercise_direct_route: waits for the peer checks of both clusters, chooses the direct route, and returns to the proxy route,
+# each time verifying that both clusters' own live nodes report it
+exercise_direct_route() {
+  wait_nodes "the peer check" '"peerConfigured":true,"peerReachable":true,'
+  echo "ok: both clusters reach each other over TLS"
+  choose_route direct
+  wait_nodes "the direct route" '"route":"direct",' direct
+  echo "ok: both clusters report the direct route"
+  choose_route proxy
+  wait_nodes "the proxy route" '"route":"proxy",' proxy
+  direct_requested=0
+  echo "ok: both clusters report the proxy route again"
 }
 
 # cutover MODE: requests the mode with a drain of five seconds and waits until the proxy accepts it, as it refuses while a backlog exists
@@ -120,6 +198,10 @@ account() {
   echo "ok: account $1"
 }
 
+if [ "${SMOKE_TEST_FUNCTIONS_ONLY:-}" = 1 ]; then
+  return 0
+fi
+
 # precondition: Switchyard awake, mode BLUE, both clusters ready
 current="$(status)" || fail "precondition" "cannot read the status at $MANAGEMENT_URL"
 [ "$(printf '%s' "$current" | json_string mode)" = BLUE ] \
@@ -130,7 +212,9 @@ for cluster in BLUE GREEN; do
   printf '%s' "$current" | grep -q "\"$cluster\":{[^}]*\"ready\":true" \
     || fail "precondition" "$cluster is not ready: $current"
 done
-echo "ok: Switchyard is awake, the mode is BLUE and both clusters are ready"
+[ "$(printf '%s' "$current" | sed -n 's/.*"mode":"[A-Z_]*","route":"\([a-z]*\)".*/\1/p')" = proxy ] \
+  || fail "precondition" "the route is not proxy; the smoke test does not replace an operator's choice of the direct route: $current"
+echo "ok: Switchyard is awake, the mode is BLUE, the route is proxy and both clusters are ready"
 
 # authorization code flow with the login form
 jar="$work/cookies"
@@ -182,4 +266,6 @@ wait_mode BLUE
 echo "ok: mode BLUE"
 refresh "on BLUE again"
 
-echo "PASS: login, account, refresh, switch to GREEN, refresh, account, switch back, refresh"
+exercise_direct_route
+
+echo "PASS: login, account, refresh, switch to GREEN, refresh, account, switch back, refresh, peer checks, direct route, proxy route"

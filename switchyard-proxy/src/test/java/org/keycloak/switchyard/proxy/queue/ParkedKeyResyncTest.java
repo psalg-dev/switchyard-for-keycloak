@@ -327,6 +327,22 @@ class ParkedKeyResyncTest {
     }
 
     @Test
+    void retriesARequestForOutboxEntriesAndGivesItUpWithItsBodyAfterTheMaximumRetryTime() throws Exception {
+        green.resyncAnswer = call -> CompletableFuture.completedFuture(new ResyncAnswer(500, ""));
+        startResync("200ms");
+
+        // R-DLV-20: tokens and events stay out of a request with the flag
+        resync.requestOutbox(GREEN, "r1", new org.keycloak.switchyard.common.ResyncRequest(List.of("u1"), List.of(new org.keycloak.switchyard.common.ResyncRequest.Session("s1", "u1")),
+                List.of(new org.keycloak.switchyard.common.ResyncRequest.RevokedToken("t1", 1L))));
+
+        await("given up", () -> resync.resyncs(GREEN, Outcome.FAILED) == 1);
+        assertTrue(resync.resyncs(GREEN, Outcome.RETRIED) >= 2);
+        JsonNode body = json(green.resyncs.getFirst());
+        assertEquals(MAPPER.readTree("{\"users\":[\"u1\"],\"sessions\":[{\"id\":\"s1\",\"userId\":\"u1\"}],\"outbox\":true}"), body);
+        assertTrue(LOG_LINES.stream().anyMatch(l -> l.startsWith("Gave up asking cluster GREEN for outbox entries") && l.contains("\"outbox\":true")), LOG_LINES.toString());
+    }
+
+    @Test
     void countsTheRetryTimeOnlyWhileTheClusterIsReady() throws Exception {
         parkSpilling(1);
         green.resyncAnswer = call -> CompletableFuture.completedFuture(new ResyncAnswer(500, ""));

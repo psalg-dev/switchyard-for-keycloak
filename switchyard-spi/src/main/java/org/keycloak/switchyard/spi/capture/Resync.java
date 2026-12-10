@@ -4,6 +4,7 @@ package org.keycloak.switchyard.spi.capture;
 import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -40,6 +41,8 @@ import org.keycloak.switchyard.common.SwitchyardPayload;
 import org.keycloak.switchyard.common.TokenRevoke;
 import org.keycloak.switchyard.common.UserDelete;
 import org.keycloak.switchyard.common.UserSessions;
+import org.keycloak.switchyard.spi.outbox.OutboxEntries;
+import org.keycloak.switchyard.spi.outbox.OutboxEntry;
 import org.keycloak.switchyard.spi.singleuse.RevokedTokens;
 import org.keycloak.switchyard.spi.user.DetachedFederatedUser;
 
@@ -131,6 +134,27 @@ public final class Resync {
         }
     }
 
+    /**
+     * Writes an outbox entry for each user and session that the request names instead of sending them, which the relay sends with their
+     * state then; a validated request that names only users and sessions is expected (R-RSY-11).
+     */
+    public static Outcome outbox(KeycloakSession session, RealmModel realm, Dispatcher dispatcher, ResyncRequest request) {
+        if (!tokens(request).isEmpty() || !events(request).isEmpty() || !adminEvents(request).isEmpty()) {
+            return error(400, "invalid_request", "a resync into the outbox names only users and sessions");
+        }
+        List<OutboxEntry.New> entries = OutboxEntries.snapshots(realm.getId(), request.users() == null ? List.of() : request.users(),
+                request.sessions() == null ? List.of() : request.sessions(), new OutboxEntries.Metadata(Tracing.traceparent(), "resync into the outbox"),
+                Instant.ofEpochMilli(Time.currentTimeMillis()));
+        dispatcher.outbox().write(session, entries);
+        dispatcher.metrics().outboxWritten(entries.size());
+        LOG.infof("Resync in realm %s into the outbox: %d entries", realm.getName(), entries.size());
+        try {
+            return new Outcome(202, "application/json", MAPPER.writeValueAsString(Map.of("outcome", "outbox", "entries", entries.size())));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static Outcome guardAndSend(KeycloakSession session, RealmModel realm, Dispatcher dispatcher, ResyncRequest request) {
         List<String> users = request.users() == null ? List.of() : request.users();
         List<ResyncRequest.Session> sessions = request.sessions() == null ? List.of() : request.sessions();
@@ -173,18 +197,18 @@ public final class Resync {
             if (withoutRows) {
                 dispatcher.sentWithoutRows(summary);
             }
-            HttpResponse<String> response = dispatcher.resync(body);
-            LOG.infof("Resync of %s: the proxy responded %d", summary, response.statusCode());
+            HttpResponse<String> response = dispatcher.resync(realm.getName(), body);
+            LOG.infof("Resync of %s: the destination responded %d", summary, response.statusCode());
             return new Outcome(response.statusCode(), response.headers().firstValue("Content-Type").orElse("text/plain"), response.body());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         } catch (HttpTimeoutException e) {
-            return error(502, "dispatch_failed", "the proxy did not answer within the dispatch timeout; request the resync again");
+            return error(502, "dispatch_failed", "the destination did not answer within the dispatch timeout; request the resync again");
         } catch (IOException e) {
-            return error(502, "dispatch_failed", "the proxy could not be reached: " + e.getClass().getSimpleName());
+            return error(502, "dispatch_failed", "the destination could not be reached: " + e.getClass().getSimpleName());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return error(502, "dispatch_failed", "interrupted while waiting for the proxy");
+            return error(502, "dispatch_failed", "interrupted while waiting for the destination");
         }
     }
 
@@ -266,12 +290,12 @@ public final class Resync {
                 offline.stream().map(UserSessionModel::getId).toList()));
     }
 
-    private static String key(String sessionId, boolean offline) {
+    static String key(String sessionId, boolean offline) {
         return (offline ? "offline:" : "online:") + sessionId;
     }
 
     // Adds the user's item once; returns the model whose sessions follow it, or null if the item is a USER_DELETE or was added before
-    private static UserModel addUser(KeycloakSession session, RealmModel realm, String userId, Set<String> emittedUsers, List<SwitchyardPayload> items) {
+    static UserModel addUser(KeycloakSession session, RealmModel realm, String userId, Set<String> emittedUsers, List<SwitchyardPayload> items) {
         if (!emittedUsers.add(userId)) {
             return null;
         }

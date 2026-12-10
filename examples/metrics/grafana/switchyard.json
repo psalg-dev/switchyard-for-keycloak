@@ -284,7 +284,7 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Oldest queued batch",
+      "title": "Oldest queued batch (proxy route)",
       "description": "The age of the oldest batch waiting for the target cluster; 0 when the queue is empty. The example alert pages above 60 s for 5 minutes.",
       "datasource": {
         "type": "prometheus",
@@ -352,7 +352,7 @@
     {
       "id": 4,
       "type": "gauge",
-      "title": "Queued bytes vs limit",
+      "title": "Queued bytes vs limit (proxy route)",
       "description": "The queued bytes of the target as a share of the queue's limit; the example alert pages above 80% for 5 minutes.",
       "datasource": {
         "type": "prometheus",
@@ -1022,7 +1022,7 @@
     {
       "id": 15,
       "type": "row",
-      "title": "Proxy: delivery and replication lag (target)",
+      "title": "Proxy route: delivery and replication lag (target), not the direct route",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1147,7 +1147,7 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "Replication lag",
+      "title": "Replication lag (proxy route)",
       "description": "From accepting a batch that found no backlog to its apply at the target; draining=true adds to Keycloak's requests.",
       "datasource": {
         "type": "prometheus",
@@ -1217,7 +1217,7 @@
     {
       "id": 19,
       "type": "heatmap",
-      "title": "Replication lag distribution",
+      "title": "Replication lag distribution (proxy route)",
       "description": "The same lag as buckets: 25 ms to 1 s.",
       "datasource": {
         "type": "prometheus",
@@ -1277,7 +1277,7 @@
     {
       "id": 20,
       "type": "timeseries",
-      "title": "Queue",
+      "title": "Queue (proxy route)",
       "description": "Queued bytes against the queue's limit, and the queued batches.",
       "datasource": {
         "type": "prometheus",
@@ -2236,6 +2236,501 @@
         "legend": {
           "displayMode": "list",
           "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 38,
+      "type": "row",
+      "title": "Outboxes and direct replication (both clusters)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 90
+      },
+      "panels": []
+    },
+    {
+      "id": 39,
+      "type": "text",
+      "title": "Reading these panels",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 91
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Each cluster's nodes read the same outbox table, so the counts and ages show the **maximum** of the nodes' values, not their sum, and the rates of the entries and of the direct sends show the **sum** of the nodes' rates. These panels do not depend on the target cluster.\n\n**No data** means that no node of the cluster has a scrape, not that the outbox is empty. A **zero** is a real count, but it also appears before a node's first count, and on Keycloak 26.6, which has no outbox. The maximum can lag a change by a node's refresh. The panels of the proxy route, here and above, do not measure the direct route."
+      }
+    },
+    {
+      "id": 40,
+      "type": "stat",
+      "title": "Pending entries, BLUE",
+      "description": "The changes that wait in BLUE's outbox to be sent: the maximum of the cluster-wide gauges of its nodes. The panel says No data when no node of BLUE is scraped; a zero also appears before a node's first count and on Keycloak 26.6.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 96
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_entries{cluster=\"BLUE\",scope=\"cluster\",status=\"pending\"})",
+          "legendFormat": "{{cluster}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8e8e8e",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 41,
+      "type": "stat",
+      "title": "Dead letters, BLUE",
+      "description": "The changes that BLUE's outbox gave up on, until an administrator requeues or removes them: the maximum of the cluster-wide gauges of its nodes. The example alert pages on any. The panel says No data when no node of BLUE is scraped; a zero also appears before a node's first count and on Keycloak 26.6.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 96
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_entries{cluster=\"BLUE\",scope=\"cluster\",status=\"dead_letter\"})",
+          "legendFormat": "{{cluster}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8e8e8e",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 45,
+      "type": "stat",
+      "title": "Pending entries, GREEN",
+      "description": "The changes that wait in GREEN's outbox to be sent: the maximum of the cluster-wide gauges of its nodes. The panel says No data when no node of GREEN is scraped; a zero also appears before a node's first count and on Keycloak 26.6.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 96
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_entries{cluster=\"GREEN\",scope=\"cluster\",status=\"pending\"})",
+          "legendFormat": "{{cluster}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8e8e8e",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 46,
+      "type": "stat",
+      "title": "Dead letters, GREEN",
+      "description": "The changes that GREEN's outbox gave up on, until an administrator requeues or removes them: the maximum of the cluster-wide gauges of its nodes. The example alert pages on any. The panel says No data when no node of GREEN is scraped; a zero also appears before a node's first count and on Keycloak 26.6.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 96
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_entries{cluster=\"GREEN\",scope=\"cluster\",status=\"dead_letter\"})",
+          "legendFormat": "{{cluster}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8e8e8e",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "Age of the oldest outbox entry",
+      "description": "The age of each cluster's oldest pending entry, and of its oldest entry of either status, a dead letter included: the maximum across the nodes. The example alert warns when the oldest pending entry is older than 60 s for 5 minutes; a dead letter keeps the second age growing but not the first.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 101
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_oldest_pending_age_seconds{scope=\"cluster\"})",
+          "legendFormat": "{{cluster}} pending",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (cluster)(switchyard_outbox_oldest_age_seconds{scope=\"cluster\"})",
+          "legendFormat": "{{cluster}} pending or dead letter",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Outbox entries per second",
+      "description": "The entries written, sent, dead-lettered and removed by an administrator per second, for each cluster: the sum of its nodes' rates. No data when no node of the cluster is scraped.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 10,
+        "x": 0,
+        "y": 109
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cluster)(rate(switchyard_outbox_written_total[$__rate_interval]))",
+          "legendFormat": "{{cluster}} written",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cluster)(rate(switchyard_outbox_sent_total[$__rate_interval]))",
+          "legendFormat": "{{cluster}} sent",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cluster)(rate(switchyard_outbox_dead_lettered_total[$__rate_interval]))",
+          "legendFormat": "{{cluster}} dead-lettered",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cluster)(rate(switchyard_outbox_removed_total[$__rate_interval]))",
+          "legendFormat": "{{cluster}} removed",
+          "refId": "D"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 44,
+      "type": "timeseries",
+      "title": "Direct sends per second (direct route)",
+      "description": "The batches that a cluster's nodes send straight to the other cluster, per second by origin (live, outbox relay or resync) and outcome (acknowledged, rejected, timeout or failure), retries included: the sum of the nodes' rates. The proxy route's panels do not show them. No data when no node of the cluster is scraped.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 14,
+        "x": 10,
+        "y": 109
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cluster, origin, outcome)(rate(switchyard_direct_send_attempts_total[$__rate_interval]))",
+          "legendFormat": "{{cluster}} {{origin}} {{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
         },
         "tooltip": {
           "mode": "multi"

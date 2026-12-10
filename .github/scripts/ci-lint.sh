@@ -11,3 +11,6 @@ actionlint
 zizmor .github/
 shellcheck .github/scripts/*.sh dev/*.sh examples/smoke-test.sh examples/compose/setup/setup.sh examples/compose/clone/clone.sh \
   examples/kubernetes/ci.sh switchyard-e2e/src/main/resources/ldap/start.sh
+
+# fixtures of the smoke test's peer and route checks (R-SBX-29)
+.github/scripts/test-smoke-routes.sh

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.keycloak.switchyard.e2e.SharedEnvironment.REALM_PATH;
 import static org.keycloak.switchyard.e2e.SharedEnvironment.TIMEOUT;
 import static org.keycloak.switchyard.e2e.SharedEnvironment.apply;
@@ -65,6 +66,8 @@ class ResyncIT {
 
     @Test
     void resyncFromTheLogHealsALostProfileUpdate() {
+        assumeTrue(!E2eSettings.atLeast(E2eSettings.load().blueVersion(), "26.7.0"),
+                "from Keycloak 26.7 on a failed dispatch writes an outbox entry instead of the log's resync request, as OutboxIT shows");
         KeycloakNode blueNode = environment.blueNode();
         KeycloakNode greenNode = environment.greenNode();
         TestUser user = createUser(blueNode);

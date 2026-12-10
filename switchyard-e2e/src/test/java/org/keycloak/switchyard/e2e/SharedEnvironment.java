@@ -175,9 +175,13 @@ final class SharedEnvironment {
         awaitDelivered(environment);
     }
 
-    /** Waits until both clusters of an environment are ready and its proxy has no pending or in-flight batches. */
+    /**
+     * Waits until both clusters of an environment are ready, its proxy has no pending or in-flight batches, and no cluster of Keycloak 26.7
+     * or later has a pending outbox entry in its database; dead letters wait for an administrator and count as handled.
+     */
     static void awaitDelivered(SwitchyardEnvironment environment) {
-        Await.until(TIMEOUT, "no pending or in-flight batches", () -> {
+        E2eSettings settings = E2eSettings.load();
+        Await.until(TIMEOUT, "no pending or in-flight batches and no pending outbox entries", () -> {
             JsonNode targets = environment.proxy().status().get("targets");
             for (String target : new String[] {"BLUE", "GREEN"}) {
                 JsonNode stats = targets.get(target);
@@ -185,8 +189,13 @@ final class SharedEnvironment {
                     return false;
                 }
             }
-            return true;
+            return (!E2eSettings.atLeast(settings.blueVersion(), "26.7.0") || noPendingEntries(environment.blueNode()))
+                    && (!E2eSettings.atLeast(settings.greenVersion(), "26.7.0") || noPendingEntries(environment.greenNode()));
         });
+    }
+
+    private static boolean noPendingEntries(KeycloakNode node) {
+        return node.admin().get(REALM_PATH + "/switchyard/outbox").get("pending").isEmpty();
     }
 
     /** The user session with the given ID on a node, or {@code null}. */

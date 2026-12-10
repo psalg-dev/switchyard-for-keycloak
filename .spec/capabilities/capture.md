@@ -1,10 +1,10 @@
 # Capture
 
-Status: living; moved from the specs 001 to 006, 009, 011 and 023 (`D-278`).
+Status: living; moved from the specs 001 to 006, 009, 011, 023, 026 and 029 (`D-278`).
 
-This is the current contract of how the Switchyard extension records the changes on the cluster where they happen and sends them to the proxy: the capture state and the per-node reports, the capture context of a transaction and its dispatch after the commit, the race guard, and what the extension captures from events, from the wrapped user provider, its user models and federated storage, from the single-use store, the revoked tokens and the event store.
+This is the current contract of how the Switchyard extension records the changes on the cluster where they happen and sends them to the proxy or, on the direct route, to the other cluster: the capture state and the per-node reports, the capture context of a transaction and its dispatch after the commit, the race guard, and what the extension captures from events, from the wrapped user provider, its user models and federated storage, from the single-use store, the revoked tokens and the event store.
 Its code home is the module `switchyard-spi`: the packages `org.keycloak.switchyard.spi.capture` (the capture context, the capture switch, the dispatcher, the guard, the node reporter and the listener for session rows), `org.keycloak.switchyard.spi.user`, `org.keycloak.switchyard.spi.singleuse` and `org.keycloak.switchyard.spi.events` (the wrappers), and the entry point `org.keycloak.switchyard.spi` (the event listener's factory and the configuration); the proxy's side of the capture state is its `CaptureMonitor` and its node reports in `switchyard-proxy`.
-It collects the capture requirements (`R-CAP-*`, and the `R-SPI-*` that record and dispatch) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [009](../specs/009-hardening/spec.md), [011](../specs/011-metrics/spec.md) and [023](../specs/023-review-findings/spec.md), as they hold now, with the latest restatement of each, and `R-SML-3` of 009.
+It collects the capture requirements (`R-CAP-*`, and the `R-SPI-*` that record and dispatch) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [009](../specs/009-hardening/spec.md), [011](../specs/011-metrics/spec.md), [023](../specs/023-review-findings/spec.md), [026](../specs/026-durable-replication/spec.md) and [029](../specs/029-node-departure/spec.md), as they hold now, with the latest restatement of each, and `R-SML-3` of 009.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-SPI-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -13,13 +13,13 @@ A **Why** under a requirement holds the decision that shaped it, with its ID, so
 
 Every change to users, sessions, single-use records, revoked tokens and stored events that a cluster commits while Switchyard records reaches the proxy before the client sees the answer, in the order in which the cluster committed it, and nothing else does.
 A cluster that sleeps captures nothing and keeps nothing of Switchyard in its database, so an operator wakes Switchyard for a migration and lets it sleep afterwards.
-The capture never changes what Keycloak does: a failed dispatch costs the request nothing but a `WARN` line with the resync that repairs it.
+The capture never changes what Keycloak does: a failed dispatch costs the request nothing but an outbox entry that a relay sends later, or, on Keycloak 26.6, a `WARN` line with the resync that repairs it.
 
 Personas: the [administrator](../personas.md#administrator-new-to-switchyard), who wakes Switchyard before cloning a database, the [on-call SRE](../personas.md#on-call-sre), who reads a failed dispatch's `WARN` line, and the [team with custom extensions](../personas.md#team-with-custom-extensions), whose providers the wrappers must not change.
 
 ## Scope
 
-In scope: the capture state of the extension and the proxy and the per-node reports, the configuration the capture needs, the capture context and its dispatch, the race guard, the capture from events, from the wrapped user provider, its user models and the wrapped federated storage, from the single-use store, the revoked tokens and the event store, the contents of the user and session items the extension reads, and the encryption of the items it sends.
+In scope: the capture state of the extension and the proxy and the per-node reports, the configuration the capture needs, the capture context and its dispatch, the race guard, the capture from events, from the wrapped user provider, its user models and the wrapped federated storage, from the single-use store, the revoked tokens and the event store, the contents of the user and session items the extension reads, and the encryption of the items it sends; the failure outbox with its relay and its dead letters, and the direct route with the node's check of the other cluster and its counts of direct sends.
 
 Out of scope:
 
@@ -61,6 +61,14 @@ Out of scope:
 - **R-CAP-13** THE extension SHALL take the node name from Keycloak's node info and the view from the transport of its embedded cache manager, whose members carry the same names; WHERE a node has no transport, with the local caches of a single node or only an external Infinispan, it SHALL report itself as the only member, and the advice falls back to waiting one capture refresh interval.
 - **R-CAP-14** THE extension SHALL read the cache clusters that share its database, and their members, from Keycloak's membership table `JGROUPS_PING`, read-only, ignoring rows older than 60 seconds; WHERE the table has no column `last_update`, as in 26.6, or no rows, as with a discovery other than JDBC_PING, it SHALL report only its own cache cluster.
   Why the table: with multi-cluster v2 (the feature `stateless`), several Keycloak clusters, each with its own cache cluster, share one database, and `BLUE` or `GREEN` is then all of them behind the one URL the proxy knows; no Keycloak API lists the other cache clusters.
+- **R-CAP-19** WHEN a configured Keycloak process shuts down orderly, THE extension SHALL attempt to notify the proxy of that process's departure, including when the process has no cache cluster.
+  The attempt SHALL be bounded and a failure SHALL NOT prevent Keycloak from shutting down.
+  Why: an import process can report independently of the serving node and then exit, leaving no shared cache view that can report its departure.
+- **R-CAP-21** WHEN sending an orderly departure, THE extension SHALL make a bounded best-effort attempt to let in-flight work and earlier node-report requests finish, and SHALL still attempt the departure if they have not finished within that bound.
+  Why: node reports are periodic, not a transactional record of work, so the maintainer accepts a departure concurrent with either request rather than requiring an indefinite wait (`D-310`, user input).
+  An earlier report may arrive after the departure and temporarily reappear; a later report from another process or the existing silent-node and removal rules address it.
+  Rejected: indefinite waiting; an immediate departure without a chance to finish; tombstones and persistent ordering for arbitrarily late messages.
+  Revisit: if a deployment observes delayed reports after departure or needs a stronger guarantee.
 
 ### Capture state and node reports (proxy)
 
@@ -75,11 +83,17 @@ Out of scope:
   Revisit: if the requests show up in Keycloak's load.
 - **R-CAP-10** IF a capture change is requested while the mode is draining, THEN THE PROXY SHALL reject it with `409` and the reason.
 - **R-CAP-11** (restated, 009) IF a cutover is requested and a cluster does not report `RECORDING`, or a member of a reported view of either cluster does not report `RECORDING` or has not reported, THEN THE proxy SHALL refuse it with `409`, naming the cluster and the nodes (`C-9`); a cutover with a cluster that sleeps is refused too, because nothing was captured for the other one (as `CutoverCheck` does; before this, the text said "while Switchyard records"); today it refuses only while the node that answers the capture report does not record.
-- **R-CAP-15** WHEN the proxy receives a per-node report, THE proxy SHALL keep it in memory until a newer one of the node replaces it, and count a node whose last report is older than two capture refresh intervals as not reporting; IF the report has a missing or wrong secret, THEN it SHALL answer `401` and keep nothing.
+- **R-CAP-15** (restated, 029) WHEN the proxy receives a per-node report, THE proxy SHALL keep it in memory until a newer one of the node replaces it, an orderly departure removes it (`R-CAP-20`), or the rules of `R-STA-26` remove it, and count a node whose last report is older than two capture refresh intervals as not reporting; IF the report has a missing or wrong secret, THEN it SHALL answer `401` and keep nothing.
 - **R-CAP-16** THE status SHALL show per cluster, grouped by cache cluster, how many nodes record out of all the members of the reported views, and a cache cluster that shares the database but from which no node has reported as not reporting; THE authenticated status JSON SHALL name the members that have not reported or report another state.
   Why the names only in the status JSON: node names can be internal host names, and the page needs no credentials (`D-84`).
 - **R-CAP-17** WHEN the nodes of one cache cluster report different views, THE status SHALL show that cache cluster as split, the status JSON with the nodes of each view, and the advice SHALL say not to clone or switch until it has merged; different views of different cache clusters are expected.
 - **R-CAP-18** THE proxy SHALL keep in its state file when the capture state last changed, and the status SHALL show it as recording or sleeping since that time; after a wake, the advice SHALL say to clone a cluster's database once all its members record, or, without views, once one capture refresh interval has passed; after a sleep, it SHALL say that removing the proxy is safe once Keycloak's login timeout has passed since then.
+- **R-CAP-20** WHEN the proxy receives an authenticated orderly departure, THE proxy SHALL promptly remove the node report only if it belongs to the departing process, from the status and from the checks that use node reports, without changing the accumulated direct-send totals of `R-STA-34`.
+  A node that another live report still names as a member SHALL remain subject to the existing checks for an expected node that has not reported.
+  The departure is a marked node report with the process UUID on the existing authenticated endpoint (`D-309`).
+  The proxy incorporates the final counts under the existing sequence and checkpoint rules before removing a matching report; a duplicate or mismatched departure does not count them again.
+- **R-CAP-22** IF a departure is not received, THEN THE proxy SHALL retain the existing treatment of a node that stops reporting, including the silent-node timeout and removal by the rules of `R-CAP-16` and `R-STA-26`.
+  IF a departure has a missing or wrong secret, THEN THE proxy SHALL reject it and change no node report.
 
 ### Configuration
 
@@ -289,6 +303,69 @@ Out of scope:
   [Wire format](wire-format.md) holds the decision on the encryption (`D-97`).
 - **R-SPI-67** THE SPI SHALL derive a key's ID from the key with a one-way function, so the ID names the key without revealing it, and never send the key to the proxy.
 
+### The failure outbox
+
+- **R-SPI-72** WHEN a send of a batch to the proxy or to the other cluster fails, times out or is rejected, or, on Keycloak 26.7 and later, the race guard's lock of a batch whose entities have stored rows is not taken within the dispatch timeout, THE extension SHALL write an outbox entry for each entity of the batch in the transaction of the race guard, which has read the data and holds the entity's lock, so the entry is committed before the lock is released, instead of logging a resync body or sending without the lock (`R-SPI-12`, `R-SPI-25`).
+  Why: a durable entry replaces an operator who reads the log and resends; writing it in the guard's transaction needs no second connection and orders it before any later send of the entity.
+  The lock is held by a relay or a send of the same entity, which a send without the lock could overtake; a batch whose entities have no stored row is still sent without the lock.
+  Rejected: a new transaction after the guard's, which needs a second connection while the first is held and can exhaust the pool when the destination is down.
+- **R-SPI-73** THE outbox entry of a state snapshot SHALL name the entity and hold no state, and THE outbox relay SHALL read the entity's current state when it sends, under the race guard's lock, so a later send repairs an earlier one.
+- **R-SPI-74** THE outbox entry of a session SHALL name its user, and WHEN the user has an outbox entry of its own, THE outbox relay SHALL send both in one batch, user first, and delete both entries after the acknowledgement; a user without an outbox entry SHALL NOT be sent with the session.
+  Why: the target refuses a session whose user does not exist, which happens only when the user's send failed; the race guard locks both, so the entries of other entities need no order.
+  Rejected: sending the user with every session, which sends credentials again on every retry.
+- **R-SPI-75** THE items that cannot be read again, a consumed single-use record, a revoked token, a stored event and a deletion, SHALL be written to the outbox entry in their wire form, sealed under the extension's item key (`R-SPI-66`) together with the batch header fields that the sealing authenticates, and SHALL stay there until acknowledged.
+  Why: the entity no longer holds them, and the item key is shared by every node and survives a restart.
+- **R-SPI-76** WHILE an entity of a batch, or the user of a session of it, has a pending outbox entry, THE extension SHALL NOT send the entity, directly or to the proxy, and SHALL write another entry instead, turning the whole batch into entries when one of its entities has one; each entry SHALL be a row of its own with a random suffix on its correlation.
+  Why: the relay's send is then the next one for the entity, a failure or a change during it keeps its own entry, and a writer never conflicts with a row that a relay holds; a whole batch keeps its atomic apply (`C-6`) and causal order (`C-4`).
+- **R-SPI-77** THE outbox relay SHALL hold the entity's race-guard lock and the entry's row lock for the whole send, read the state under them, claim every pending entry of the entity that it can lock without waiting, end the send within `--spi-events-listener--switchyard--outbox-send-timeout`, `5s` by default, and delete the claimed entries after the destination acknowledged the send, which carries the terminal items of the claimed entries and the state read after all of them were written.
+  Why: one entity has at most one send at a time across all nodes, and an entry written meanwhile is sent by the next round; entries and concurrent changes of one entity are rare, so a user's request seldom waits for the lock.
+  Why one entity per transaction (`D-302`): one transaction holds the race guard's lock for one entity only, so a user's request waits at most for one send, and the claimed entries collapse into one send.
+  Rejected: a batch of entities per transaction, which holds several locks during several sends.
+  Revisit: if the entries of an outage drain too slowly.
+- **R-SPI-78** WHEN the entity of an outbox entry no longer exists at the time of the send, THE outbox relay SHALL send a user as a removal and a session as a sign-out, as the resync does (`R-RSY-1`).
+  Why: the other cluster may still hold it, and a terminal item is safe to apply late or twice.
+- **R-SPI-79** THE outbox relay SHALL read a user, including one of a user federation without import, through the user provider by its ID, and a session through the session provider, so any node of the cluster can send any entry of it.
+- **R-SPI-80** THE outbox relay of each node SHALL claim due entries without waiting for rows that another node holds, send them to the destination the node uses at that time, the other cluster or the proxy, retry with a backoff from `100ms`, doubling, up to `1m`, and send nothing while that destination is not ready.
+  A cluster is ready when its capture report answers `200`, as the proxy decides it today, and the proxy is ready when it answers the extension's calls; `/health/ready` is not used, as it is served on Keycloak's management port, which a load balancer or Kubernetes probes and the extension may not reach.
+- **R-SPI-81** IF an outbox entry keeps failing for `--spi-events-listener--switchyard--outbox-max-retry-time`, `1h` by default, while its destination is ready, THEN THE extension SHALL mark it as a dead letter and log it at `WARN` with the entity and the reason; THE outbox relay SHALL restart that time for its entries whenever it finds the destination not ready.
+  Why: the time counts only while a send could succeed; a restart is simpler than a pause, and a destination that flaps without end never dead-letters, which is accepted.
+  Why in memory (`D-303`): the time counts from the later of the entry's creation and the time the node last found the destination ready, which the node keeps in memory, so the relay writes nothing per round, and a node that restarts only counts more leniently.
+  Rejected: a time stored in the row, which needs a write for each entry whenever the destination goes down.
+  Revisit: if nodes disagree visibly on dead letters.
+- **R-SPI-82** WHEN the destination answers `422`, THE outbox relay SHALL mark the entry as a dead letter at once, with the reason of the answer; THE relay SHALL retry every other failure, a `5xx`, a `409` and a timeout among them.
+  Why: a `422` does not change with a retry, as the proxy treats it today (`C-8`).
+- **R-SPI-83** THE extension SHALL keep a dead letter until an administrator requeues or removes it, and a dead letter SHALL NOT hold back later sends of its entity.
+  Why: the metrics, the status and the cutover see it, and a newer snapshot goes ahead and may repair it (`C-8`).
+- **R-SPI-84** THE extension SHALL write outbox entries on Keycloak 26.7 and later, which have the `OUTBOX_ENTRY` table, without an option; IF the cluster runs Keycloak 26.6, or an outbox entry cannot be written or committed, THEN THE extension SHALL log the resync body at `WARN`, as today (`R-SPI-12`).
+- **R-SPI-85** WHILE the capture state is `SLEEPING`, THE extension SHALL send nothing to the other cluster; WHEN a node receives `SLEEPING`, THE node SHALL delete its cluster's outbox entries, dead letters included, and log their number at `INFO` when it is above zero, as it removes the capture record.
+  Why: a clone made while Switchyard sleeps then carries none.
+- **R-SPI-86** THE outbox entry's kind SHALL name the cluster that wrote it, and THE outbox relay SHALL send only entries of its own cluster's kind.
+- **R-SPI-87** WHEN a node starts, THE node SHALL delete the outbox entries whose kind is another cluster's and log their number at `INFO` when it is above zero; a node that receives `RECORDING` SHALL NOT delete entries.
+  Why: a clone made while Switchyard records inherits the source's entries, and the entries of a cluster's own kind are pending work.
+- **R-SPI-93** THE capture report SHALL count the cluster's pending entries and dead letters in the database at each call, instead of giving the counts that the relay read last; IF the count fails, THEN THE capture report SHALL answer `503`, so that the proxy takes the cluster as not ready.
+  Why (`D-306`): the relay reads its counts every ten seconds, and the outbox is the cluster's, so any node can count it; an outbox the proxy does not see would let a cutover through.
+  The maintainer accepted a query per poll, every second by default, and that a slow database makes the cluster look not ready.
+  Rejected: counting only when the cutover asks, which leaves the status ten seconds behind and needs two report paths; a shorter interval of the relay's read, which narrows the gap but keeps it.
+  Revisit: if the count loads the database during a long outage, or a slow database stops delivery too often.
+
+### Direct sending
+
+- **R-SPI-88** WHILE the direct route is on and the capture state is `RECORDING`, THE extension SHALL send its batches to the other cluster's apply endpoint, with the shared secret, instead of the proxy, and SHALL send to the proxy otherwise.
+- **R-SPI-89** THE extension SHALL send the header `Switchyard-Apply-By` with every direct send, the send's time plus `--spi-events-listener--switchyard--direct-apply-window`, `5s` by default, while the user's request waits only for the dispatch timeout (`CA-22`).
+  Why: the target's fence then covers the send (`architecture.md`, the apply's fence); a larger window only pushes the next attempt later.
+- **R-SPI-90** WHEN a direct send fails without an answer, a timeout or a reset connection among them, THE extension SHALL write the outbox entries with the next attempt no earlier than the send's `Apply-By` plus the fence's margin.
+  Why: the first request may still run in the target and must not apply after a newer snapshot.
+- **R-SPI-91** IF a direct send fails, THEN THE extension SHALL NOT send the batch to the proxy.
+  Why: the proxy's queue could hold an older snapshot of the entity that would overtake a newer direct send.
+- **R-SPI-92** THE node report SHALL show the route each node uses and whether the node reaches the other cluster's apply endpoint, which the node checks when the route changes and while it records.
+  Why the capture report (`D-305`): the node checks the other cluster with that cluster's capture report, which shows both reachability and readiness, with the shared secret that the apply also checks.
+  Rejected: `/health/ready`, which may be on the management port.
+  Revisit: none.
+- **R-SPI-94** THE node report SHALL distinguish a configured peer URL from an absent one, independently of whether a peer check has run or succeeded.
+- **R-SPI-95** THE extension SHALL count direct batch send attempts on each node by origin, live capture, outbox relay or resync, and by outcome, acknowledged, rejected, timeout or other failure, and SHALL include the counts in its node reports even when Keycloak metrics are off.
+  Each count SHALL start at zero when the node starts and SHALL count attempts, not distinct batches or entries.
+  A timeout SHALL NOT claim that the peer did or did not apply the batch.
+
 ## Decisions
 
 Decisions that shape no single requirement.
@@ -366,6 +443,13 @@ Those that do are under their requirement.
 - **A-63** Keycloak sends a request's response only after the transaction's after-completion callbacks have run, so the extension's dispatch completes before the client sees the answer; the plan verifies this per supported version (`R-PRX-44`).
 - **A-65** The node name of Keycloak's node info is the transport's `localNodeName()`, the string of the node's own address, so it matches the members of the transport's view, also with `jboss.node.name` set and with any JGroups stack, verified in 26.6.4 to 26.8.2 with Infinispan 16.0.
 - **A-66** Keycloak's table `JGROUPS_PING` names each member with its cache cluster, and from 26.7 its last update; it is Keycloak's internal schema, so the extension's tests cover it on each supported version.
+- **A-82** The rows of one entity grow while a destination is down for days, one for each change, which is expected and ends when the relay sends them.
+- **A-83** Concurrent failures for one entity are rare, so several nodes writing the entries of one entity do not contend in practice.
+- **A-85** A first version favours a correct result over speed: a send of an entity that has an entry waits for the relay, and a relay that holds a lock delays the next send.
+- **A-86** Keycloak's own drainer, its retention purges and its cleanup act only on rows of their own `ENTRY_KIND`.
+  Verified by: the source of 26.8 (`OutboxStore.lockDueForDrain`, `promoteStaleQueuedToDeadLetter` and the purges take the kind), and a run of 26.8.2 with the shared signals feature on (the plan's investigation 2); `OutboxIT` keeps it tested.
+- **A-87** Keycloak calls the extension's shutdown lifecycle for both a serving node and a separate import process.
+  Verified by: `NodeDepartureIT` observes both processes report and depart on Keycloak 26.6.4 and 26.8.2, with each import running alongside a serving process while Switchyard sleeps.
 
 ## Verification
 
@@ -376,6 +460,8 @@ Those that do are under their requirement.
 | `R-CAP-12` … `R-CAP-17` | `NodeReportsTest`, `NodeReporterTest`, `MultiNodeIT` step 2, `StatelessIT` |
 | `R-CAP-6719` | `NodeReporterTest` (a report answered late is sent once more); `CaptureIT` pauses the proxy before `PreflightIT` |
 | `R-CAP-18` | `StatusTest`, `StatusPageTest`, `StateFileTest`, `AdviceTest`, `OperatingIT` |
+| `R-CAP-19`, `R-CAP-21`, `A-87` | `NodeReporterTest`, `OutboxRelayTest`, `WireContractTest`, `NodeDepartureIT` (serving and import processes on both supported versions) |
+| `R-CAP-20`, `R-CAP-22`, `R-CAP-15` | `NodeReportsTest` (matching, absent and mismatched departures, final counts, authentication and the silent fallback), `RouteRoutesTest`, `NodeDepartureIT` |
 | `R-SPI-16` | `SwitchyardConfigTest` |
 | `R-SPI-8` … `R-SPI-11` | `CaptureIT`, `CaptureContextTest`, `DispatcherTest`, `GuardIT` |
 | `R-SPI-25` | `ResyncIT`, `ShutdownReportTest`, `DispatcherTest`, `WireContractTest` |
@@ -394,6 +480,14 @@ Those that do are under their requirement.
 | `R-SPI-34`, `R-SPI-35`, `R-SPI-41`, `R-SPI-44` | `FlowsIT` steps 2–3, `StatelessIT`, `CaptureContextTest` |
 | `R-SPI-53` … `R-SPI-55` | `CaptureContextTest`, `CompletenessIT` step 5 |
 | `R-SPI-66`, `R-SPI-67` | `ItemCipherTest`, `CaptureContextTest`, `FederatedUsersIT` steps 10–11 |
+| `R-SPI-72`, `R-SPI-76`, `R-SPI-84` | `CaptureContextTest`, `OutboxIT` step 1 |
+| `R-SPI-73` … `R-SPI-75`, `R-SPI-77` … `R-SPI-79` | `OutboxRelayTest`, `OutboxIT` step 2 |
+| `R-SPI-80` … `R-SPI-83` | `OutboxTimingTest`, `OutboxRelayTest`, `OutboxIT` step 3 |
+| `R-SPI-85` … `R-SPI-87` | `OutboxIT` step 4, `CloneIT` |
+| `R-SPI-88` … `R-SPI-92` | `DirectRouteIT`, `DispatcherTest` |
+| `R-SPI-93` | `ApplyResourceTest` |
+| `R-SPI-94`, `R-SPI-95` | `PeerProbeTest`, `NodeReporterTest`, `DispatcherTest`, `OutboxRelayTest` |
+| `A-86` | `OutboxIT` with the shared signals feature on |
 
 ## History
 
@@ -406,3 +500,5 @@ Those that do are under their requirement.
 - [009](../specs/009-hardening/spec.md) added the per-node reports (`R-CAP-12` to `R-CAP-18`) and the capture of a session's state without an event (`R-SML-3`), restated `R-CAP-1`, `R-CAP-4`, `R-CAP-5`, `R-CAP-11`, `R-SPI-8`, `R-SPI-16` and `R-SPI-50`, and withdrew `R-SPI-14`, `R-SPI-15` and `R-SPI-65`, with `D-171`, `D-176` and `D-184`.
 - [011](../specs/011-metrics/spec.md) restated `R-SPI-12`, which [Observability](observability.md) holds.
 - [023](../specs/023-review-findings/spec.md) added `R-SPI-71` and restated `R-SPI-8`, with `D-267`.
+- [026](../specs/026-durable-replication/spec.md) added the failure outbox and the direct route (`R-SPI-72` to `R-SPI-95`), with `D-302`, `D-303`, `D-305` and `D-306`, and restated `R-SPI-12`, which [Observability](observability.md) holds.
+- [029](../specs/029-node-departure/spec.md) added orderly node departure (`R-CAP-19` to `R-CAP-22`, `A-87`), with `D-309` and `D-310`, and restated `R-CAP-15`.

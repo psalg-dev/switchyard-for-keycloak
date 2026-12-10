@@ -205,7 +205,9 @@ Version upgrades: minor and major Keycloak versions; the same switch moves Keycl
 A database each: each cluster runs on its own database; the new one starts on a clone of the old one.
 Changes made directly in the database, rather than through Keycloak, reach the other cluster only with a resync.
 The freeze: during the upgrade, realm settings, clients, client scopes, roles, groups, organizations, identity providers and authentication flows must not change, as Switchyard syncs users and sessions, not the configuration; the proxy refuses such edits, so the team does not have to police the freeze.
-The proxy is a single point of failure during the upgrade, by design; it runs as one instance while Switchyard records, and a restart loses the changes queued for the other cluster until an operator resyncs them.
+The proxy is a single point of failure for public traffic during the upgrade, by design; it runs as one instance while Switchyard records.
+A restart loses changes queued for the other cluster; on the optional direct route, an empty proxy queue has no changes to lose, but public traffic still stops until the proxy returns.
+On Keycloak 26.7 and later, a failed send can be retried from the cluster's outbox; on 26.6, the extension logs how to resync.
 Switchyard is not multi-region: each change reaches the other cluster before the request completes, so the latency between regions would slow every login.
 It is not permanent: it runs for an upgrade, as the freeze is too restrictive for longer; and it is not active-active, as each user and session is served by one cluster at a time.
 The README's Limitations section lists these; the operations guide lists all of them.

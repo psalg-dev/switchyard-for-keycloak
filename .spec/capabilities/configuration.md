@@ -4,7 +4,7 @@ Status: living; moved from the specs 001 to 006, 009, 013, 015, 018 and 67026 (`
 
 This is the current contract of the options operators set for the Switchyard extension and the proxy: their names and defaults, how each component validates them and refuses to start or to run without the ones it needs, how they handle the shared secret and the encryption key, the operator's rules file, and the reference of the options.
 Its code home is `SwitchyardConfig` in the package `org.keycloak.switchyard.spi` of `switchyard-spi`, which reads the extension's Keycloak SPI options and reports the unknown ones, the provider ID in `Switchyard` and the factories that register it, and `SwitchyardConfig`, the `@ConfigMapping` with the prefix `switchyard`, in the package `org.keycloak.switchyard.proxy.common` of `switchyard-proxy`, with the proxy's check of unknown options and its rules file; [the reference](../../docs/reference.md#options-of-the-extension) lists every option for operators.
-It collects the configuration requirements (`R-CFG-*`) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md) and [67026](../specs/67026-context-path/spec.md), as they hold now, with the latest restatement of each.
+It collects the configuration requirements (`R-CFG-*`) of [001](../specs/001-walking-skeleton/spec.md), [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [026](../specs/026-durable-replication/spec.md) and [67026](../specs/67026-context-path/spec.md), as they hold now, with the latest restatement of each.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-CFG-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -62,6 +62,7 @@ Out of scope:
   What the extension does without the secret, the cluster name or the proxy URL is `R-SPI-16`, in the [capture](capture.md#configuration).
 - **R-CFG-6** THE SPI SHALL register both its event listener, as a global listener that receives the events of every realm (`D-27`, in [capture](capture.md#sessions-from-events)), and its apply endpoint under the provider ID `switchyard`.
 - **R-CFG-8** IF the SPI has no encryption key configured, or the configured key is not a base64-encoded 256-bit key, THEN THE SPI SHALL capture nothing, reject every inbound batch, and log an `ERROR` line at startup that names the option, as for a missing secret (`C-11`, `CA-18`).
+- **R-CFG-17** THE extension SHALL take the options `outbox-send-timeout`, `outbox-max-retry-time` and `direct-apply-window`, and the base URL of the other cluster's apply endpoint, which the direct route needs and its check of `R-PRX-110` reports missing.
 
 ### Unknown and removed options
 
@@ -134,6 +135,7 @@ The reference page lists every option of both components, and a unit test per co
 | `R-CFG-12`, `R-CFG-13` | `WriteRulesTest` (format, validation errors, named responses, anchors refused), `RulesReloadTest` (proxy, Quarkus test: `200`, `400`, `409`, `401`, the `INFO` diff, the throttling reset, a failed start), `ReferencePageTest` |
 | `R-CFG-14` | `WriteGateTest` (the configured or the rule's message) |
 | `R-CFG-16` | `ConfigTest`, `SpillStartTest` |
+| `R-CFG-17` | `SwitchyardConfigTest` |
 | `R-CFG-6717`, `A-6783` | `KeycloakRootTest` (equal paths, a trailing slash, no path, several segments, the refusal of different paths naming both options, of a query, a fragment and malformed segments); a start of the proxy with `/auth` and `/my-keycloak`, by hand, refused |
 | `A-6784` | `ContextPathTest` (a batch delivered to `/my-keycloak/realms/{realm}/switchyard/apply`, the clusters ready through their capture reads below the path), `ContextPathIT` |
 
@@ -149,4 +151,5 @@ The reference page lists every option of both components, and a unit test per co
 - [013](../specs/013-completeness/spec.md) added `switchyard.proxy-headers` (`R-CFG-15`).
 - [015](../specs/015-security-gaps/spec.md) added the rules file, its reload and the refusal's message (`R-CFG-12` to `R-CFG-14`), with `D-194`, `D-202` and `D-205`.
 - [018](../specs/018-queue-spill/spec.md) added the spill's options and the queue's new maximum (`R-CFG-16`).
+- [026](../specs/026-durable-replication/spec.md) added the extension's options of the outbox and the direct route (`R-CFG-17`).
 - [67026](../specs/67026-context-path/spec.md) took Keycloak's relative path from the cluster URLs (`R-CFG-6717`), with `D-67303`, folded in above.

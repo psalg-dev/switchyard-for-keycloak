@@ -4,6 +4,7 @@ package org.keycloak.switchyard.spi.capture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,16 +15,21 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -37,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.common.Version;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.events.Details;
@@ -62,9 +69,11 @@ import org.keycloak.storage.DatastoreProvider;
 import org.keycloak.storage.datastore.DefaultDatastoreProvider;
 import org.keycloak.storage.federated.UserFederatedStorageProvider;
 import org.keycloak.switchyard.common.CaptureRecord;
+import org.keycloak.switchyard.common.CaptureRoute;
 import org.keycloak.switchyard.common.CaptureState;
 import org.keycloak.switchyard.common.ClusterName;
 import org.keycloak.switchyard.common.FederatedUserUpsert;
+import org.keycloak.switchyard.common.OutboxSummary;
 import org.keycloak.switchyard.common.SessionLogout;
 import org.keycloak.switchyard.common.SessionSync;
 import org.keycloak.switchyard.common.SingleUseKeys;
@@ -82,6 +91,10 @@ import org.keycloak.switchyard.common.UserUpsert;
 import org.keycloak.switchyard.spi.ItemCipher;
 import org.keycloak.switchyard.spi.SwitchyardConfig;
 import org.keycloak.switchyard.spi.SwitchyardMetrics;
+import org.keycloak.switchyard.spi.outbox.Outbox;
+import org.keycloak.switchyard.spi.outbox.OutboxEntries;
+import org.keycloak.switchyard.spi.outbox.OutboxEntry;
+import org.keycloak.switchyard.spi.outbox.OwnerKeys;
 import org.keycloak.util.TokenUtil;
 
 /**
@@ -95,6 +108,8 @@ class CaptureContextTest {
 
     private final AtomicInteger received = new AtomicInteger();
     private final AtomicReference<byte[]> lastBody = new AtomicReference<>();
+    private final AtomicReference<String> applyBy = new AtomicReference<>();
+    private final AtomicReference<String> requestPath = new AtomicReference<>();
     private final AtomicInteger lockFailures = new AtomicInteger();
     private final AtomicInteger lockedRows = new AtomicInteger(1);
     private final AtomicInteger attempts = new AtomicInteger();
@@ -103,6 +118,88 @@ class CaptureContextTest {
     private HttpServer ingestion;
     private Dispatcher dispatcher;
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final AtomicInteger status = new AtomicInteger(200);
+    private final AtomicInteger delayMillis = new AtomicInteger();
+    private final AtomicBoolean rollbackOnly = new AtomicBoolean();
+    private final FakeOutbox outbox = new FakeOutbox();
+
+    // R-SPI-84: not durable unless a test says so, as on Keycloak 26.6
+    private static final class FakeOutbox implements Outbox {
+        volatile boolean durable;
+        final Set<String> pending = new HashSet<>();
+        final List<Set<String>> asked = new ArrayList<>();
+        final List<OutboxEntry.New> written = new ArrayList<>();
+        volatile RuntimeException failWrite;
+
+        @Override
+        public boolean durable() {
+            return durable;
+        }
+
+        @Override
+        public Set<String> pendingOwners(KeycloakSession session, Collection<String> ownerKeys) {
+            asked.add(Set.copyOf(ownerKeys));
+            return ownerKeys.stream().filter(pending::contains).collect(Collectors.toSet());
+        }
+
+        @Override
+        public void write(KeycloakSession session, List<OutboxEntry.New> entries) {
+            if (failWrite != null) {
+                throw failWrite;
+            }
+            written.addAll(entries);
+        }
+
+        @Override
+        public List<OutboxEntry> claim(KeycloakSession session, Instant now) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void complete(KeycloakSession session, Collection<String> ids) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void retryLater(KeycloakSession session, Collection<String> ids, Instant nextAttemptAt, String error) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void deadLetter(KeycloakSession session, Collection<String> ids, String reason) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public OutboxSummary summary(KeycloakSession session) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<OutboxEntry> list(KeycloakSession session, String realmId, int max) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int requeue(KeycloakSession session, String realmId, Collection<String> ids, Instant now) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int remove(KeycloakSession session, String realmId, Collection<String> ids) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int purge(KeycloakSession session) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int purgeOtherClusters(KeycloakSession session) {
+            throw new UnsupportedOperationException();
+        }
+    }
 
     private final class FakeGuard extends Guard {
 
@@ -142,14 +239,24 @@ class CaptureContextTest {
         ingestion.createContext("/", exchange -> {
             lastBody.set(exchange.getRequestBody().readAllBytes());
             received.incrementAndGet();
-            exchange.sendResponseHeaders(200, -1);
+            applyBy.set(exchange.getRequestHeaders().getFirst("Switchyard-Apply-By"));
+            requestPath.set(exchange.getRequestURI().getPath());
+            try {
+                Thread.sleep(delayMillis.get());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.sendResponseHeaders(status.get(), -1);
             exchange.close();
         });
         ingestion.start();
         dispatcher = new Dispatcher(new SwitchyardConfig(ClusterName.BLUE,
                 URI.create("http://127.0.0.1:" + ingestion.getAddress().getPort()), "a-shared-secret-of-at-least-32-bytes", Duration.ofMillis(500),
                 SwitchyardConfig.DEFAULT_RESYNC_MAX_ENTRIES,
-                SwitchyardConfig.DEFAULT_CAPTURE_REFRESH_INTERVAL, new SecretKeySpec(new byte[32], "AES")), new FakeGuard());
+                SwitchyardConfig.DEFAULT_CAPTURE_REFRESH_INTERVAL, new SecretKeySpec(new byte[32], "AES"),
+                SwitchyardConfig.DEFAULT_OUTBOX_SEND_TIMEOUT, SwitchyardConfig.DEFAULT_OUTBOX_MAX_RETRY_TIME,
+                URI.create("http://127.0.0.1:" + ingestion.getAddress().getPort()), SwitchyardConfig.DEFAULT_DIRECT_APPLY_WINDOW),
+                new FakeGuard(), outbox);
         dispatcher.capture().update(new CaptureRecord(CaptureState.RECORDING, 0L));
         dispatcher.metrics(SwitchyardMetrics.of(registry));
     }
@@ -224,6 +331,118 @@ class CaptureContextTest {
         assertEquals(true, new ObjectMapper().readValue(lastBody.get(), SwitchyardBatch.class).unguarded());
         assertEquals(1, dispatcher.sentWithoutRows());
         assertEquals(0, dispatcher.guardTimeouts());
+    }
+
+    // R-SPI-72: in the guard's transaction, one entry per entity, the terminal item sealed with its header
+    @ParameterizedTest
+    @ValueSource(strings = {"rejected", "failed", "timeout"})
+    void failedSendWritesEntriesUnderTheLock(String failure) throws IOException {
+        outbox.durable = true;
+        switch (failure) {
+            case "rejected" -> status.set(503);
+            case "timeout" -> delayMillis.set(700);
+            default -> ingestion.stop(0);
+        }
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(1, attempts.get(), "under the lock");
+        assertEquals(1, outbox.written.size());
+        OutboxEntry.New entry = outbox.written.get(0);
+        assertEquals("realm-1", entry.realmId());
+        assertEquals(OwnerKeys.session("session-1"), entry.ownerKey());
+        assertEquals(OwnerKeys.user("user-1"), entry.containerKey(), "R-SPI-74");
+        assertEquals(SessionLogout.TYPE, entry.type());
+        OutboxEntries.Sealed sealed = new ObjectMapper().readValue(entry.payload(), OutboxEntries.Sealed.class);
+        assertEquals("test", sealed.realm());
+        SwitchyardBatch batch = new SwitchyardBatch(sealed.schemaVersion(), UUID.randomUUID(), ClusterName.BLUE, sealed.sourceVersion(), sealed.keyId(),
+                sealed.realm(), 0L, List.of("user-1"), List.of("session-1"), null, List.of(sealed.item()), null, null);
+        assertEquals(List.of(new SessionLogout("session-1", "user-1")), items(batch), "R-SPI-75: opens with the header it keeps");
+        assertNotNull(entry.lastError());
+        assertTrue(entry.metadata().contains(entry.lastError().substring(0, 10)), entry.metadata());
+        assertEquals(1, dispatcher.dispatchFailures());
+        assertEquals(0, dispatcher.outboxFailures());
+        assertFalse(rollbackOnly.get());
+    }
+
+    @Test
+    void directTimeoutWritesTheEntryAfterApplyByAndItsFenceMargin() {
+        outbox.durable = true;
+        delayMillis.set(700);
+        dispatcher.capture().update(new CaptureRecord(CaptureState.RECORDING, 0L, CaptureRoute.DIRECT));
+
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+
+        OutboxEntry.New entry = outbox.written.getFirst();
+        assertTrue(received.get() > 0);
+        assertEquals("/realms/test/switchyard/apply", requestPath.get());
+        assertEquals(Instant.ofEpochMilli(Long.parseLong(applyBy.get())).plus(Dispatcher.DIRECT_APPLY_FENCE_MARGIN), entry.nextAttemptAt());
+        assertTrue(entry.nextAttemptAt().isAfter(Instant.ofEpochMilli(System.currentTimeMillis())));
+    }
+
+    @Test
+    void sentBatchWritesNoEntryAndAsksForTheSessionsUser() {
+        outbox.durable = true;
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(1, received.get());
+        assertTrue(outbox.written.isEmpty());
+        assertEquals(List.of(Set.of(OwnerKeys.session("session-1"), OwnerKeys.user("user-1"))), outbox.asked, "R-SPI-76");
+    }
+
+    // R-SPI-76: the user of a session holds the session's batch back
+    @Test
+    void pendingEntryOfTheSessionsUserTurnsTheBatchIntoEntries() {
+        outbox.durable = true;
+        outbox.pending.add(OwnerKeys.user("user-1"));
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(0, received.get(), "not sent");
+        assertEquals(1, outbox.written.size());
+        assertEquals(OwnerKeys.session("session-1"), outbox.written.get(0).ownerKey());
+        assertEquals(0, dispatcher.dispatchFailures());
+    }
+
+    // R-SPI-72: on Keycloak 26.7 and later, a batch whose lock another transaction holds is not sent without it
+    @Test
+    void lockHeldPastTheDispatchTimeoutWritesEntries() {
+        outbox.durable = true;
+        lockFailures.set(Integer.MAX_VALUE);
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(0, received.get(), "not sent unguarded");
+        assertEquals(1, outbox.written.size());
+        assertEquals(1, dispatcher.guardTimeouts());
+        assertTrue(outbox.asked.isEmpty(), "entries anyway");
+    }
+
+    // R-SPI-84: an entry that cannot be written leaves the log line, and the guard's transaction rolls back
+    @Test
+    void failedWriteLogsTheResyncBody() {
+        outbox.durable = true;
+        outbox.failWrite = new IllegalStateException("no table");
+        status.set(503);
+        logout().afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(1, dispatcher.outboxFailures());
+        assertTrue(rollbackOnly.get());
+        assertEquals(0, dispatcher.captureFailures());
+    }
+
+    // R-SPI-73: a snapshot names its entity and holds no state
+    @Test
+    void snapshotEntriesNameTheEntity() throws IOException {
+        outbox.durable = true;
+        status.set(503);
+        UserModel user = stub(UserModel.class, (name, args) -> name.equals("getId") ? "user-2" : null);
+        UserSessionModel userSession = stub(UserSessionModel.class, (name, args) -> switch (name) {
+            case "getId" -> "session-2";
+            case "getUser" -> user;
+            case "getNotes", "getAuthenticatedClientSessions" -> Map.of();
+            default -> null;
+        });
+        UserSessionProvider sessions = stub(UserSessionProvider.class, (name, args) -> name.equals("getUserSession") ? userSession : null);
+        SessionHandler users = localUsers(new ArrayList<>());
+        record(EventType.LOGIN, "user-2", "session-2", (session, name, args) -> name.equals("sessions") ? sessions : users.handle(session, name, args))
+                .afterCompletion.forEach(KeycloakTransaction::commit);
+        assertEquals(1, outbox.written.size());
+        OutboxEntry.New entry = outbox.written.get(0);
+        assertEquals(Outbox.SNAPSHOT, entry.type());
+        assertEquals(new OutboxEntries.Snapshot("user-2", "session-2", null), new ObjectMapper().readValue(entry.payload(), OutboxEntries.Snapshot.class));
     }
 
     // R-SPI-1, D-100: the wrapped providers capture the user's changes, so a login or refresh sends only its session
@@ -783,6 +1002,10 @@ class CaptureContextTest {
         KeycloakTransactionManager manager = stub(KeycloakTransactionManager.class, (name, args) -> {
             if (name.equals("isActive")) {
                 return true;
+            }
+            if (name.equals("setRollbackOnly")) {
+                rollbackOnly.set(true);
+                return null;
             }
             KeycloakTransaction tx = (KeycloakTransaction) args[0];
             tx.begin();

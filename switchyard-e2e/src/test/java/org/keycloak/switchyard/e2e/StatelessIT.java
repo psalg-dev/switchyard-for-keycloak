@@ -66,8 +66,15 @@ class StatelessIT {
                 return false;
             }
             for (JsonNode node : nodes) {
-                if (node.path("sharedDatabase").size() != 2) {
+                JsonNode sharedDatabase = node.path("sharedDatabase");
+                if (sharedDatabase.size() != 2) {
                     return false;
+                }
+                for (JsonNode cluster : sharedDatabase) {
+                    JsonNode members = cluster.path("members");
+                    if (members.size() != 1 || "(starting)".equals(members.get(0).asText())) {
+                        return false;
+                    }
                 }
             }
             return true;

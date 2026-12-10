@@ -52,6 +52,7 @@ services:
       KC_HTTPS_CERTIFICATE_KEY_FILE: /certs/kc-blue-key.pem
       KC_DB_URL: jdbc:postgresql://postgres:5432/blue
       KC_SPI_EVENTS_LISTENER__SWITCHYARD__CLUSTER: BLUE
+      KC_SPI_EVENTS_LISTENER__SWITCHYARD__PEER_URL: https://kc-green:8443
     volumes:
       - ./.generated/certs:/certs:ro,z
       - ./realm/${REALM_FILE:-realm-demo.json}:/opt/keycloak/data/import/realm.json:ro,z
@@ -73,6 +74,7 @@ services:
       KC_HTTPS_CERTIFICATE_KEY_FILE: /certs/kc-green-key.pem
       KC_DB_URL: jdbc:postgresql://postgres:5432/green
       KC_SPI_EVENTS_LISTENER__SWITCHYARD__CLUSTER: GREEN
+      KC_SPI_EVENTS_LISTENER__SWITCHYARD__PEER_URL: https://kc-blue:8443
 
   proxy:
     env_file: .generated/proxy.env

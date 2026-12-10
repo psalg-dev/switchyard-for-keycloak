@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -42,6 +43,8 @@ import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore.ParkedKey;
  * One thread per cluster reads the keys from the store's key file, off the event loop and outside the store's lock, and sends one request at a time:
  * per realm, in order, without a key twice in a request, in requests of at most the extension's maximum.
  * The keys it has read stay in its buffer until their request is answered, as the store counts answered keys and never reads a key twice.
+ * It also asks the source cluster of a dropped batch to write the batch's users and sessions to its outbox (R-DLV-20).
+ * Those requests wait in memory, so a restart of the proxy loses them; the log line of the dropped batch names the request to send by hand.
  */
 @Startup
 @ApplicationScoped
@@ -118,6 +121,21 @@ public class ParkedKeyResync {
         return runs.get(cluster).counts.get(outcome).get();
     }
 
+    /**
+     * Asks the source cluster's extension to write outbox entries for the users and sessions of a batch the proxy dropped (R-DLV-20, R-RSY-11).
+     * Revoked tokens and events are left out, as the extension refuses them with the flag; a batch without users and sessions asks for nothing.
+     */
+    public void requestOutbox(ClusterName source, String realm, ResyncRequest resync) {
+        List<String> users = resync.users() == null ? List.of() : List.copyOf(resync.users());
+        List<ResyncRequest.Session> sessions = resync.sessions() == null ? List.of() : List.copyOf(resync.sessions());
+        if (users.isEmpty() && sessions.isEmpty()) {
+            return;
+        }
+        Run run = runs.get(source);
+        run.outbox.add(new OutboxRequest(realm, users, sessions));
+        run.wake.release();
+    }
+
     /** Asks for a pass of the cluster's thread now, rather than at its next poll. */
     public void wake(ClusterName cluster) {
         runs.get(cluster).wake.release();
@@ -134,6 +152,7 @@ public class ParkedKeyResync {
         final Semaphore wake = new Semaphore(0);
         final Map<Outcome, AtomicLong> counts = new EnumMap<>(Outcome.class);
         final List<ParkedKey> buffer = new ArrayList<>();
+        final ConcurrentLinkedQueue<OutboxRequest> outbox = new ConcurrentLinkedQueue<>();
         long generation;
         volatile boolean running;
         int size = DEFAULT_REQUEST_SIZE;
@@ -153,6 +172,7 @@ public class ParkedKeyResync {
                 while (!closed) {
                     try {
                         pass();
+                        outboxPass();
                     } catch (InterruptedException e) {
                         throw e;
                     } catch (RuntimeException e) {
@@ -164,6 +184,73 @@ public class ParkedKeyResync {
                 Thread.currentThread().interrupt();
             } finally {
                 running = false;
+            }
+        }
+
+        /** Sends the pending outbox requests in order until one has to wait for its retry, or the cluster is not ready (R-DLV-20). */
+        void outboxPass() throws InterruptedException {
+            OutboxRequest head;
+            while (!closed && (head = outbox.peek()) != null) {
+                long now = System.nanoTime();
+                boolean ready = readiness.isReady(cluster);
+                if (head.last != 0 && ready && head.wasReady) {
+                    head.counted += now - head.last;
+                }
+                head.last = now;
+                head.wasReady = ready;
+                if (!ready || now - head.notBefore < 0) {
+                    return;
+                }
+                Answer answer = post(new Request(head.realm, outboxBody(head), List.of()));
+                if (answer.accepted) {
+                    counts.get(Outcome.ACCEPTED).incrementAndGet();
+                    outbox.poll();
+                    continue;
+                }
+                if (answer.maxEntries > 0 && head.users.size() + head.sessions.size() > answer.maxEntries) {
+                    outbox.poll();
+                    split(head, answer.maxEntries);
+                    continue;
+                }
+                head.attempts++;
+                counts.get(Outcome.RETRIED).incrementAndGet();
+                Duration backoff = backoff(head.attempts);
+                if (head.counted >= config.delivery().maxRetryTime().toNanos()) {
+                    LOG.warnf("Gave up asking cluster %s for outbox entries after %s with %s: realm %s; to resync, send %s", cluster,
+                            config.delivery().maxRetryTime(), answer.error, LogValues.quote(head.realm, 64), outboxBody(head));
+                    counts.get(Outcome.FAILED).incrementAndGet();
+                    outbox.poll();
+                    continue;
+                }
+                if (!failureLog.warn(cluster + " outbox request " + answer.kind, "The request for outbox entries of cluster %s failed with %s, retrying in %d ms",
+                        cluster, answer.kind, backoff.toMillis())) {
+                    LOG.debugf("The request for outbox entries of %s failed with %s, retrying in %s", cluster, answer.error, backoff);
+                }
+                head.notBefore = System.nanoTime() + backoff.toNanos();
+                return;
+            }
+        }
+
+        /** Replaces a request that is too large for the extension with requests of at most {@code max} entries, ahead of the others. */
+        private void split(OutboxRequest request, int max) {
+            List<OutboxRequest> parts = new ArrayList<>();
+            for (int i = 0; i < request.users.size(); i += max) {
+                parts.add(new OutboxRequest(request.realm, request.users.subList(i, Math.min(request.users.size(), i + max)), List.of()));
+            }
+            for (int i = 0; i < request.sessions.size(); i += max) {
+                parts.add(new OutboxRequest(request.realm, List.of(), request.sessions.subList(i, Math.min(request.sessions.size(), i + max))));
+            }
+            List<OutboxRequest> rest = new ArrayList<>(outbox);
+            outbox.clear();
+            outbox.addAll(parts);
+            outbox.addAll(rest);
+        }
+
+        private String outboxBody(OutboxRequest request) {
+            try {
+                return mapper.writeValueAsString(new ResyncRequest(request.users, request.sessions, null, null, null, Boolean.TRUE));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
             }
         }
 
@@ -369,6 +456,24 @@ public class ParkedKeyResync {
                 delay = delay.multipliedBy(2);
             }
             return delay.compareTo(max) > 0 ? max : delay;
+        }
+    }
+
+    /** The users and sessions of one dropped batch; the fields after them are the state of its retries, which only the cluster's thread touches. */
+    private static final class OutboxRequest {
+        final String realm;
+        final List<String> users;
+        final List<ResyncRequest.Session> sessions;
+        int attempts;
+        long counted;
+        long last;
+        long notBefore;
+        boolean wasReady;
+
+        OutboxRequest(String realm, List<String> users, List<ResyncRequest.Session> sessions) {
+            this.realm = realm;
+            this.users = users;
+            this.sessions = sessions;
         }
     }
 

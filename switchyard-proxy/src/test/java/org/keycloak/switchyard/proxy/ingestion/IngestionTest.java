@@ -301,7 +301,8 @@ class IngestionTest {
             readiness.update(ClusterName.BLUE, true);
             readiness.update(ClusterName.GREEN, true);
             QueueMetrics metrics = QueueMetricsTest.create(registry, config, own);
-            deliverer = new Deliverer(vertx, config, own, mapper, new ClusterVersions(), tracing, metrics);
+            deliverer = new Deliverer(vertx, config, own, mapper, new ClusterVersions(), tracing, metrics,
+                    new org.keycloak.switchyard.proxy.queue.ParkedKeyResync(vertx, config, own, readiness, mapper));
             worker = new DeliveryWorker(vertx, config, own, readiness, deliverer);
             worker.start();
             ingestion = new Ingestion(own, readiness, deliverer, worker, cutover, vertx, config, new InMemoryStateStore(mode, Clock.systemUTC()), tracing, metrics,
