@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.keycloak.switchyard</groupId>
         <artifactId>switchyard-parent</artifactId>
-        <version>0.4.0</version>
+        <version>999.0.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>switchyard-dist</artifactId>
