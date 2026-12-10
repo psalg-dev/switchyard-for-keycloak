@@ -13,6 +13,8 @@ permissions: {}
 jobs:
   deploy:
     name: Request Netlify build
+    # only upstream has a Netlify site and its build hook
+    if: github.repository == 'ahus1/switchyard-for-keycloak'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
