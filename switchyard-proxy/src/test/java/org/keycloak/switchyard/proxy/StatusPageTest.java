@@ -44,7 +44,7 @@ class StatusPageTest {
     public static class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            // the userinfo carries the characters to escape, as a cluster URL takes no query (R-CFG-17)
+            // the userinfo carries the characters to escape, as a cluster URL takes no query (R-CFG-6717)
             return Map.of("switchyard.clusters.blue.url", "http://a=1&b='x'@localhost:18081/");
         }
     }

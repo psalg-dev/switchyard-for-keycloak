@@ -5,7 +5,7 @@ import io.vertx.httpproxy.ProxyRequest;
 
 /**
  * The path and query of a request's target as Vert.x parses them, without the scheme and authority of an absolute-form target,
- * so the proxy classifies, holds and routes by the path that Keycloak serves (D-306).
+ * so the proxy classifies, holds and routes by the path that Keycloak serves (D-67306).
  */
 public final class RequestTarget {
 

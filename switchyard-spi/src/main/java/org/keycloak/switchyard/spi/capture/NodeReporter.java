@@ -301,7 +301,7 @@ public final class NodeReporter implements AutoCloseable {
         }
     }
 
-    // R-CAP-19: a stalled proxy reads a report that waited in its socket as a clock difference until the next one, a refresh interval later
+    // R-CAP-6719: a stalled proxy reads a report that waited in its socket as a clock difference until the next one, a refresh interval later
     // ponytail: a stall past TIMEOUT fails the send and still waits for the refresh interval; resend after a timeout too if operators hit it
     static boolean resend(Duration took, boolean resent) {
         return !resent && took.compareTo(LATE) > 0;

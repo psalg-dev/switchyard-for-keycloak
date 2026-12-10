@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Keycloak's relative path, the path of both cluster URLs (R-CFG-17, D-303), and the paths of requests below it (R-PRX-109, R-PRX-110).
+ * Keycloak's relative path, the path of both cluster URLs (R-CFG-6717, D-67303), and the paths of requests below it (R-PRX-67109, R-PRX-67110).
  * The proxy forwards a request's path unchanged, so both clusters serve Keycloak on the same path.
  */
 public record KeycloakRoot(List<String> segments) {
@@ -58,7 +58,7 @@ public record KeycloakRoot(List<String> segments) {
         return form.size() >= segments.size() && form.subList(0, segments.size()).equals(segments) ? form.subList(segments.size(), form.size()) : form;
     }
 
-    /** The raw path without the root's raw prefix, where the path is the prefix or continues it with a slash (D-302). */
+    /** The raw path without the root's raw prefix, where the path is the prefix or continues it with a slash (D-67302). */
     public String strip(String rawPath) {
         if (segments.isEmpty()) {
             return rawPath;

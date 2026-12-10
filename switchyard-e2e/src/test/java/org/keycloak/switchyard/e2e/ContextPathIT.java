@@ -27,7 +27,7 @@ import org.keycloak.switchyard.e2e.SharedEnvironment.TestUser;
 
 /**
  * Both clusters serve Keycloak on the relative path {@code /my-keycloak}, the proxy's cluster URLs carry it and both sides read {@code X-Forwarded-*},
- * as behind a shared ingress that passes the path on (R-TST-21, D-305): a login, a refresh, a refused frozen write, the extension's {@code 404}
+ * as behind a shared ingress that passes the path on (R-TST-6721, D-67305): a login, a refresh, a refused frozen write, the extension's {@code 404}
  * and a cutover with a drain run through the proxy while Switchyard records, and Keycloak's answers to the measured forms of a path are checked
  * straight at a node.
  * <p>
@@ -102,7 +102,7 @@ class ContextPathIT {
         }
     }
 
-    /** Keycloak's answers that D-301 and D-302 rely on, on both versions; a minor that starts to serve one of these forms fails here (plan of 026). */
+    /** Keycloak's answers that D-67301 and D-67302 rely on, on both versions; a minor that starts to serve one of these forms fails here (plan of 67026). */
     @Test
     void keycloakServesNothingOutsideItsRelativePathAndRefusesPathsThatAreNotNormalized() throws Exception {
         for (KeycloakNode keycloak : List.of(environment.blueNode(), environment.greenNode())) {

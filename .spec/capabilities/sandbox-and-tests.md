@@ -1,10 +1,10 @@
 # Sandbox and tests
 
-Status: living; moved from the specs 001, 004, 006, 008, 009, 013, 015, 018, 019, 022, 023, 025 and 026 (`D-278`).
+Status: living; moved from the specs 001, 004, 006, 008, 009, 013, 015, 018, 019, 022, 023, 025 and 67026 (`D-278`).
 
 This is the current contract of the places where people try Switchyard and where its tests run: the developer sandbox and its helper scripts, the container environment that the sandbox and the end-to-end tests share, the rules every test follows, the tests that later features asked for, the Docker Compose example with its smoke test, and the Kubernetes example.
 Its code home is `dev/` (the sandbox's scripts and the helper scripts), the module `switchyard-e2e` (the shared environment and `SandboxMain` in `src/main`, the end-to-end tests, the `*IT` classes, in `src/test`), the module `switchyard-e2e-providers`, `examples/compose/` with `examples/smoke-test.sh`, `examples/kubernetes/`, `docs/sandbox.md`, and the developer guide's page [Testing](../../docs/development/testing.md).
-It collects the requirements `R-SBX-*`, `R-TST-*`, `R-CMP-*` and `R-K8S-*` of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [022](../specs/022-cutover-body/spec.md), [023](../specs/023-review-findings/spec.md), [025](../specs/025-proxy-packages/spec.md) and [026](../specs/026-context-path/spec.md), as they hold now, with the latest restatement of each.
+It collects the requirements `R-SBX-*`, `R-TST-*`, `R-CMP-*` and `R-K8S-*` of [001](../specs/001-walking-skeleton/spec.md), [004](../specs/004-operating/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [019](../specs/019-queue-complexity/spec.md), [022](../specs/022-cutover-body/spec.md), [023](../specs/023-review-findings/spec.md), [025](../specs/025-proxy-packages/spec.md) and [67026](../specs/67026-context-path/spec.md), as they hold now, with the latest restatement of each.
 These specs keep requirements of other capabilities and stay as they are.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-SBX-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in the code still resolves.
@@ -152,8 +152,8 @@ The constitution's rules apply to every test (`C-15`): each requirement has an a
 - **R-TST-20** A test SHALL cause the condition it verifies without work that the assertions do not need: the bounded list of failed spill writes (`R-STA-25`) is filled by small batches whose writes fail, and not by batches larger than the room of a write; a test profile that turns on OpenTelemetry turns off its metric export, which the tests do not read, while Quarkus waits 5 seconds for it on each stop (quarkusio/quarkus#56352).
   Why the store's write hook (`D-300`): it fails a write without building a batch of 16 MB, and the test of a batch too large to write keeps the size.
   Revisit: remove the metric export's override with Quarkus 3.40.2, which has the fix.
-- **R-TST-21** The tests SHALL cover each rule of `R-PRX-109` with a relative path, including encoded slashes, dot segments and a sibling path such as `/my-keycloak-old`, and an end-to-end test SHALL run both clusters with a relative path through a login, a token refresh, a frozen write refused while recording, a `404` for the extension's endpoints and a cutover with a drain.
-  Why the end-to-end test runs in the extended profile, with an environment of its own (`D-305`): it needs clusters built and started with other options, whose start takes 60 to 90 seconds, depending on the machine, above the runtime budget's room in the default build, while the proxy's `ContextPathTest` covers each rule in the default build.
+- **R-TST-6721** The tests SHALL cover each rule of `R-PRX-67109` with a relative path, including encoded slashes, dot segments and a sibling path such as `/my-keycloak-old`, and an end-to-end test SHALL run both clusters with a relative path through a login, a token refresh, a frozen write refused while recording, a `404` for the extension's endpoints and a cutover with a drain.
+  Why the end-to-end test runs in the extended profile, with an environment of its own (`D-67305`): it needs clusters built and started with other options, whose start takes 60 to 90 seconds, depending on the machine, above the runtime budget's room in the default build, while the proxy's `ContextPathTest` covers each rule in the default build.
   `ContextPathIT` builds the images with `--http-relative-path=/my-keycloak`, a build option of Keycloak, and starts the nodes with the proxy's public URL and the path as `--hostname` and `--proxy-headers=xforwarded`, and the proxy with the path in the cluster URLs and `switchyard.proxy-headers=xforwarded`.
   Rejected: running the shared environment on a relative path, as every other end-to-end test would then stop covering Keycloak at `/`, the default.
 
@@ -278,7 +278,7 @@ The test environments and the sandbox wake Switchyard through the proxy right af
 | `R-TST-18` | the proxy's 16 test profiles, and its 581 tests passing with the merged profiles in either order of their classes |
 | `R-TST-19` | `PreflightTest`, `NodeReporterTest` and `SwitchyardTest`, each shown failing against a temporary version |
 | `R-TST-20` | `SpillTest` and `HoldTest` with their assertions unchanged, and their runtime before and after |
-| `R-TST-21` | `KeycloakRootTest`, `ContextPathTest`; `ContextPathIT` (extended profile), run with `./mvnw -B verify -Pextended` on the default upgrade path |
+| `R-TST-6721` | `KeycloakRootTest`, `ContextPathTest`; `ContextPathIT` (extended profile), run with `./mvnw -B verify -Pextended` on the default upgrade path |
 | `R-CMP-1` … `R-CMP-4` | the `compose` job, nightly and on a pull request that changes the example, and the guide's steps by hand |
 | `R-K8S-1` … `R-K8S-3`, `A-61` | the `kubernetes` job, nightly and on a pull request that changes the example; review of the notes' links |
 
@@ -299,5 +299,5 @@ The test environments and the sandbox wake Switchyard through the proxy right af
 - [022](../specs/022-cutover-body/spec.md) added the cutover's body in `dev/cutover.sh` (`R-SBX-27`).
 - [023](../specs/023-review-findings/spec.md) closed the gaps of seven tests (`R-TST-11` to `R-TST-17`), with `D-277`.
 - [025](../specs/025-proxy-packages/spec.md) shortened the tests' runtime (`R-TST-18` to `R-TST-20`), with `D-298` to `D-300`.
-- [026](../specs/026-context-path/spec.md) added the tests of Keycloak on a relative path (`R-TST-21`), with `D-305`, folded in above.
+- [67026](../specs/67026-context-path/spec.md) added the tests of Keycloak on a relative path (`R-TST-6721`), with `D-67305`, folded in above.
 - The proxy's tests moved to Awaitility (`D-236`) after a CI failure of `StatusTest`, on the user's decision.

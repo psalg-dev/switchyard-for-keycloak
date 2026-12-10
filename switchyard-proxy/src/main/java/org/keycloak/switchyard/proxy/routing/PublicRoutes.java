@@ -102,7 +102,7 @@ public class PublicRoutes {
         proxy.addInterceptor(new ProxyInterceptor() {
             @Override
             public Future<ProxyResponse> handleProxyRequest(ProxyContext context) {
-                // upstream gets the target the proxy classified, never an absolute form (D-306)
+                // upstream gets the target the proxy classified, never an absolute form (D-67306)
                 context.request().setURI(RequestTarget.originForm(context.request()));
                 return gate.check(context).compose(refusal -> refusal != null
                         ? Future.succeededFuture(gate.respond(context, refusal))
@@ -167,7 +167,7 @@ public class PublicRoutes {
         ClusterName cookieMarker = stripCookieMarkers(request);
         List<String> cookies = request.headers().getAll("Cookie");
         String rawPath = RequestTarget.path(request);
-        // the patterns match the path below Keycloak's relative path; the forwarded path stays as it is (D-302, R-PRX-111)
+        // the patterns match the path below Keycloak's relative path; the forwarded path stays as it is (D-67302, R-PRX-67111)
         String path = root.strip(rawPath);
         return readForm(request, path, modes.current().mode().draining()).compose(form -> {
             boolean samlResponse = Routing.isSamlEndpoint(path)

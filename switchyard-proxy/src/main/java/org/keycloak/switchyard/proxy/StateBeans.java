@@ -34,7 +34,7 @@ class StateBeans {
         return Clock.systemUTC();
     }
 
-    /** Created at startup, so cluster URLs with different or malformed paths stop it (R-CFG-17). */
+    /** Created at startup, so cluster URLs with different or malformed paths stop it (R-CFG-6717). */
     @Produces
     @Singleton
     @Startup

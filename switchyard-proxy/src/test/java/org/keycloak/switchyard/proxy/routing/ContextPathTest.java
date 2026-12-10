@@ -48,7 +48,7 @@ import org.keycloak.switchyard.proxy.freeze.WriteStats;
 import org.keycloak.switchyard.proxy.queue.SwitchyardEventStore;
 import org.keycloak.switchyard.proxy.state.StateStore;
 
-/** The proxy in front of a Keycloak on the relative path {@code /my-keycloak}, as both cluster URLs name it (R-PRX-109 … R-PRX-112). */
+/** The proxy in front of a Keycloak on the relative path {@code /my-keycloak}, as both cluster URLs name it (R-PRX-67109 … R-PRX-67112). */
 @QuarkusTest
 @TestProfile(ContextPathTest.Profile.class)
 class ContextPathTest {

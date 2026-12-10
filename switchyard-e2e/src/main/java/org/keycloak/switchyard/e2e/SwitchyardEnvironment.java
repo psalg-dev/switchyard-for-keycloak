@@ -136,7 +136,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     private Future<String> blueImage;
     /** The build options of both clusters' images on the latest version, or {@code null} for BLUE on the baseline version. */
     private String latestFeatures;
-    /** Keycloak's relative path on both clusters, such as {@code /my-keycloak}, or empty for {@code /} (R-TST-21). */
+    /** Keycloak's relative path on both clusters, such as {@code /my-keycloak}, or empty for {@code /} (R-TST-6721). */
     private String relativePath = "";
     /** Options of the proxy beyond those of the shared environment. */
     private Map<String, String> proxyEnv = Map.of();
@@ -169,7 +169,7 @@ public final class SwitchyardEnvironment implements AutoCloseable {
     /**
      * Starts the same environment with Keycloak on a relative path, such as {@code /my-keycloak}, behind a shared ingress that passes the path on:
      * both images are built with {@code --http-relative-path}, a build option, both clusters read {@code X-Forwarded-*} and have the proxy's public URL
-     * with the path as {@code --hostname}, and the proxy's cluster URLs carry the path (D-305).
+     * with the path as {@code --hostname}, and the proxy's cluster URLs carry the path (D-67305).
      */
     public static SwitchyardEnvironment startWithProxy(String relativePath) {
         SwitchyardEnvironment environment = new SwitchyardEnvironment(E2eSettings.load(), Secrets.generate(), null);

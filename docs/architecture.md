@@ -460,11 +460,11 @@ The proxy marks the `AUTH_SESSION_ID` cookie and the authorization code with the
 While Switchyard sleeps, it adds no markers but still strips them, so the cookies and codes that Keycloak sees and issues stay unchanged once the proxy is gone.
 Every other request follows the mode, and works on either cluster because its state is replicated.
 
-Keycloak may serve on a relative path, its `--http-relative-path`, which both cluster URLs then carry; the proxy forwards each request's path unchanged. <!-- R-CFG-17, R-PRX-111 -->
-Its rules read the path below the relative path. <!-- R-PRX-109 -->
-The rules that split the path into segments, for the extension's paths, the freeze and the hold's admin paths, remove the relative path's segments from each form that begins with them. <!-- D-301 -->
-The rules that match the raw path by pattern, for the routing by markers and the selection of token and logout requests, get the raw path without its raw prefix. <!-- D-302 -->
-A path outside the relative path stays whole, and the rules apply to it as to a Keycloak at `/`, which fails closed, as Keycloak serves nothing there but a redirect from `/`. <!-- R-PRX-110 -->
+Keycloak may serve on a relative path, its `--http-relative-path`, which both cluster URLs then carry; the proxy forwards each request's path unchanged. <!-- R-CFG-6717, R-PRX-67111 -->
+Its rules read the path below the relative path. <!-- R-PRX-67109 -->
+The rules that split the path into segments, for the extension's paths, the freeze and the hold's admin paths, remove the relative path's segments from each form that begins with them. <!-- D-67301 -->
+The rules that match the raw path by pattern, for the routing by markers and the selection of token and logout requests, get the raw path without its raw prefix. <!-- D-67302 -->
+A path outside the relative path stays whole, and the rules apply to it as to a Keycloak at `/`, which fails closed, as Keycloak serves nothing there but a redirect from `/`. <!-- R-PRX-67110 -->
 
 ### The steps of a switch
 

@@ -8,7 +8,7 @@ import org.keycloak.switchyard.proxy.common.KeycloakRoot;
 
 /**
  * Recognizes the paths of the Switchyard extension's endpoints in every form Keycloak resolves to them (R-PRX-39, R-PRX-40, D-85).
- * A path matches when any of its {@link KeycloakRoot#forms forms} below Keycloak's relative path does (R-PRX-109, R-PRX-110).
+ * A path matches when any of its {@link KeycloakRoot#forms forms} below Keycloak's relative path does (R-PRX-67109, R-PRX-67110).
  */
 public final class ExtensionPaths {
 

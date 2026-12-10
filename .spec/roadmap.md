@@ -23,7 +23,7 @@ Update it when a spec or decision adds, moves or completes a milestone (`R-DEV-1
 - The findings of a code review: the target applies one user's batches in the proxy's order, a snapshot clears what the source cleared, the clocks gate the wake and the cutover, and one cutover request runs at a time ([023](specs/023-review-findings/spec.md)).
 - The findings of a security review: the proxy's memory stays bounded by its options during a long spill, many failed batches and nodes that restart under new names, and its shutdown counts the batches it loses instead of listing them ([024](specs/024-security-review/spec.md)).
 - Proxy packages by capability: the proxy's classes sit in one package per capability, so the code shows the boundaries of `.spec/capabilities/`, and a test refuses an import between them that the code map does not allow ([025](specs/025-proxy-packages/spec.md)).
-- Keycloak on a context path: the proxy takes Keycloak's relative path from the cluster URLs and reads a request's path below it, so logins by authorization code, the freeze, the blocked extension endpoints and the holds work when an ingress shares a host and passes the path on ([026](specs/026-context-path/spec.md)).
+- Keycloak on a context path: the proxy takes Keycloak's relative path from the cluster URLs and reads a request's path below it, so logins by authorization code, the freeze, the blocked extension endpoints and the holds work when an ingress shares a host and passes the path on ([67026](specs/67026-context-path/spec.md)).
 
 ## Milestone 2, hardening: remaining parts
 

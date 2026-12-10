@@ -1,9 +1,9 @@
 # User docs
 
-Status: living; moved from the specs 002 to 006, 008, 009, 013, 015, 018, 024 and 026 (`D-278`).
+Status: living; moved from the specs 002 to 006, 008, 009, 013, 015, 018, 024 and 67026 (`D-278`).
 
 This is the current contract of the user-facing documentation: `README.md`, `SECURITY.md` and the pages in `docs/` that operators, application owners, security reviewers and evaluators read, apart from the spike reports.
-It collects the documentation requirements of [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [024](../specs/024-security-review/spec.md) and [026](../specs/026-context-path/spec.md), restated as the docs hold them now.
+It collects the documentation requirements of [002](../specs/002-single-upgrade/spec.md), [003](../specs/003-multi-node/spec.md), [004](../specs/004-operating/spec.md), [005](../specs/005-completeness/spec.md), [006](../specs/006-federated-users/spec.md), [008](../specs/008-adoption/spec.md), [009](../specs/009-hardening/spec.md), [013](../specs/013-completeness/spec.md), [015](../specs/015-security-gaps/spec.md), [018](../specs/018-queue-spill/spec.md), [024](../specs/024-security-review/spec.md) and [67026](../specs/67026-context-path/spec.md), restated as the docs hold them now.
 Those specs stay as they are, with a note that names what moved.
 A change to these requirements edits this file; a requirement that no longer holds stays here with a note, such as "(withdrawn)" or "(replaced by `R-DOC-n`)", and none of these means it is live.
 A **Why** under a requirement holds the decision that shaped it, with its ID, so the ID in a comment of the docs still resolves.
@@ -76,7 +76,7 @@ Out of scope:
   Why 1.6 (`D-289`): measured with 20,000 refresh batches each, 1.31 times for batches of 2.5 KB and 1.57 times for 0.8 KB, smaller batches costing more per byte; with the defaults, about 290 MB for both queues.
   The limit keeps counting the batches' JSON, as its size is known at ingestion and spilling, while the heap of the objects is an estimate that changes with the JVM and the batch's shape.
   Rejected: counting an estimate of the heap against the limit, as it changes what operators sized as the queue's limit.
-- **R-DOC-60** THE operations guide SHALL describe Keycloak on a context path: the ingress that passes the path on, with the cluster URLs that carry it and the same path on both clusters, and the ingress that strips it, with `switchyard.proxy-headers=xforwarded`; its section on blocking the extension's endpoints SHALL name the paths under the context path, its section on the rules file SHALL say that rules leave the context path out; it SHALL name the paths that move under the context path on Keycloak's management port, the health checks and the metrics' scrape path; and it SHALL say that an ingress that strips the path in front of a Keycloak with a relative path is not supported, as the proxy does not add the path back.
+- **R-DOC-6760** THE operations guide SHALL describe Keycloak on a context path: the ingress that passes the path on, with the cluster URLs that carry it and the same path on both clusters, and the ingress that strips it, with `switchyard.proxy-headers=xforwarded`; its section on blocking the extension's endpoints SHALL name the paths under the context path, its section on the rules file SHALL say that rules leave the context path out; it SHALL name the paths that move under the context path on Keycloak's management port, the health checks and the metrics' scrape path; and it SHALL say that an ingress that strips the path in front of a Keycloak with a relative path is not supported, as the proxy does not add the path back.
   The guide has the ingress that strips the path give Keycloak the public URL with the path as `--hostname`, as a Keycloak 26.6.4 at `/` with such a `--hostname` built its URLs from it and ignored `X-Forwarded-Prefix`, while without `--hostname` it builds them from the prefix (`XForwardedIT`); `switchyard.proxy-headers=xforwarded` is needed only when the ingress sends `X-Forwarded-*` headers.
   It says that `--http-relative-path` is a build option, given to `kc.sh build`.
 
@@ -205,4 +205,4 @@ Those that do are under their requirement.
   Two disagreements were open and are closed: the README's `L-4` needs no mention of the spill (`R-DOC-57`), and the operations guide now says a sleeping cluster keeps no capture record (`R-DOC-17`).
 - [024](../specs/024-security-review/spec.md) restated `R-DOC-52` for the heap of the batches in memory, with `D-289`.
 - The ZIP's examples leave out their checkout-only parts, such as the developer mode (`R-DOC-59`).
-- [026](../specs/026-context-path/spec.md) added Keycloak on a context path to the operations guide (`R-DOC-60`).
+- [67026](../specs/67026-context-path/spec.md) added Keycloak on a context path to the operations guide (`R-DOC-6760`).
